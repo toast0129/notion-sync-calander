@@ -1,0 +1,5 @@
+﻿node_modules/
+.env.local
+cloudflared-windows-amd64.exe
+data/feeds.json
+.next/
