@@ -6,14 +6,20 @@ const KV_KEY = "feeds";
 
 async function kvReadFeeds(): Promise<CalendarFeed[]> {
   const { Redis } = await import("@upstash/redis");
-  const redis = Redis.fromEnv();
+  const redis = new Redis({
+  url: process.env.UPSTASH_REDIS_REST_KV_REST_API_URL!,
+  token: process.env.UPSTASH_REDIS_REST_KV_REST_API_TOKEN!,
+});
   const data = await redis.get<CalendarFeed[]>(KV_KEY);
   return data ?? [];
 }
 
 async function kvWriteFeeds(feeds: CalendarFeed[]): Promise<void> {
   const { Redis } = await import("@upstash/redis");
-  const redis = Redis.fromEnv();
+  const redis = new Redis({
+  url: process.env.UPSTASH_REDIS_REST_KV_REST_API_URL!,
+  token: process.env.UPSTASH_REDIS_REST_KV_REST_API_TOKEN!,
+});
   await redis.set(KV_KEY, feeds);
 }
 
@@ -42,7 +48,7 @@ async function localWriteFeeds(feeds: CalendarFeed[]): Promise<void> {
 }
 
 function useKv(): boolean {
-  return Boolean(process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN);
+  return Boolean(process.env.UPSTASH_REDIS_REST_KV_REST_API_URL && process.env.UPSTASH_REDIS_REST_KV_REST_API_TOKEN);
 }
 
 export async function readFeeds(): Promise<CalendarFeed[]> {
