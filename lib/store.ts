@@ -7,9 +7,9 @@ const KV_KEY = "feeds";
 async function kvReadFeeds(): Promise<CalendarFeed[]> {
   const { Redis } = await import("@upstash/redis");
   const redis = new Redis({
-  url: process.env.UPSTASH_REDIS_REST_KV_REST_API_URL!,
-  token: process.env.UPSTASH_REDIS_REST_KV_REST_API_TOKEN!,
-});
+    url: process.env.UPSTASH_REDIS_REST_KV_REST_API_URL!,
+    token: process.env.UPSTASH_REDIS_REST_KV_REST_API_TOKEN!,
+  });
   const data = await redis.get<CalendarFeed[]>(KV_KEY);
   return data ?? [];
 }
@@ -17,9 +17,9 @@ async function kvReadFeeds(): Promise<CalendarFeed[]> {
 async function kvWriteFeeds(feeds: CalendarFeed[]): Promise<void> {
   const { Redis } = await import("@upstash/redis");
   const redis = new Redis({
-  url: process.env.UPSTASH_REDIS_REST_KV_REST_API_URL!,
-  token: process.env.UPSTASH_REDIS_REST_KV_REST_API_TOKEN!,
-});
+    url: process.env.UPSTASH_REDIS_REST_KV_REST_API_URL!,
+    token: process.env.UPSTASH_REDIS_REST_KV_REST_API_TOKEN!,
+  });
   await redis.set(KV_KEY, feeds);
 }
 
@@ -98,3 +98,25 @@ export async function updateFeed(id: string, input: CalendarFeedInput) {
 export async function updateFeedStatus(
   id: string,
   patch: Pick<CalendarFeed, "state"> &
+    Partial<Pick<CalendarFeed, "errorMessage" | "lastUpdated">>
+) {
+  const feeds = await readFeeds();
+  const index = feeds.findIndex((feed) => feed.id === id);
+  if (index === -1) return null;
+  feeds[index] = { ...feeds[index], ...patch, updatedAt: new Date().toISOString() };
+  await writeFeeds(feeds);
+  return feeds[index];
+}
+
+export async function deleteFeed(id: string) {
+  const feeds = await readFeeds();
+  const nextFeeds = feeds.filter((feed) => feed.id !== id);
+  if (feeds.length === nextFeeds.length) return false;
+  await writeFeeds(nextFeeds);
+  return true;
+}
+
+export async function getFeed(id: string) {
+  const feeds = await readFeeds();
+  return feeds.find((feed) => feed.id === id) ?? null;
+}
