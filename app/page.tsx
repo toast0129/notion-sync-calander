@@ -17,6 +17,14 @@ type DatabaseSummary = {
   lastEditedTime?: string;
 };
 
+type SyncLog = {
+  id: string;
+  feedName: string;
+  time: string;
+  status: "success" | "error";
+  message?: string;
+};
+
 const refreshRates = [
   { label: "1 minute", value: 60 },
   { label: "5 minutes", value: 300 },
@@ -95,11 +103,30 @@ export default function Home() {
   const [error, setError] = useState("");
   const [pageLoadTime] = useState(() => new Date().toISOString());
   const [lastRefreshTime, setLastRefreshTime] = useState<string | null>(null);
+  const [syncLogs, setSyncLogs] = useState<SyncLog[]>([]);
+  const [now, setNow] = useState(() => new Date().toISOString());
+
+  // 每秒更新時間
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date().toISOString()), 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   const propertyByName = useMemo(
     () => new Map(properties.map((p) => [p.name, p])),
     [properties]
   );
+
+  function addSyncLog(feedName: string, status: "success" | "error", message?: string) {
+    const log: SyncLog = {
+      id: Math.random().toString(36).slice(2),
+      feedName,
+      time: new Date().toISOString(),
+      status,
+      message
+    };
+    setSyncLogs((prev) => [log, ...prev].slice(0, 20));
+  }
 
   async function api<T>(url: string, init?: RequestInit): Promise<T> {
     const response = await fetch(url, init);
@@ -195,7 +222,7 @@ export default function Home() {
         { method: editingId ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(form) }
       );
       setFeeds((c) => editingId ? c.map((f) => (f.id === editingId ? payload.feed : f)) : [payload.feed, ...c]);
-      setNotice("Calendar feed saved. Copy the URL from My Calendars.");
+      setNotice("Calendar feed saved.");
       setEditingId(null); setForm(emptyForm); setProperties([]);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to save feed.");
@@ -225,7 +252,7 @@ export default function Home() {
     }
   }
 
-  async function refreshFeed(feedId: string) {
+  async function refreshFeed(feedId: string, feedName: string) {
     setRefreshingId(feedId);
     setError("");
     try {
@@ -234,9 +261,12 @@ export default function Home() {
       );
       setFeeds((c) => c.map((f) => f.id === feedId ? { ...f, state: "available", lastUpdated: payload.lastUpdated } : f));
       setLastRefreshTime(payload.lastUpdated);
+      addSyncLog(feedName, "success");
       setNotice("Calendar refreshed successfully.");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to refresh feed.");
+      const msg = e instanceof Error ? e.message : "Refresh failed.";
+      addSyncLog(feedName, "error", msg);
+      setError(msg);
     } finally {
       setRefreshingId(null);
     }
@@ -250,18 +280,15 @@ export default function Home() {
       const ta = document.createElement("textarea");
       ta.value = url; ta.setAttribute("readonly", "true"); ta.style.position = "fixed"; ta.style.left = "-9999px";
       document.body.appendChild(ta); ta.select();
-      const copied = document.execCommand("copy");
+      if (document.execCommand("copy")) setNotice("Calendar URL copied.");
+      else setError("Browser denied clipboard access.");
       document.body.removeChild(ta);
-      if (copied) setNotice("Calendar URL copied.");
-      else setError("Browser denied clipboard access. Copy the URL manually.");
     }
   }
 
   const dateProperties = properties.filter((p) => p.type === "date");
   const titleProperties = properties.filter((p) => p.type === "title");
   const optionalProperties = properties.filter((p) => p.type !== "date");
-
-  const s = (obj: React.CSSProperties) => obj;
 
   return (
     <>
@@ -270,6 +297,12 @@ export default function Home() {
         *, *::before, *::after { box-sizing: border-box; }
         body { margin: 0; background: #f4f2ee; }
         select, input, button { font-family: inherit; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        @keyframes fadeSlideIn {
+          from { opacity: 0; transform: translateY(-8px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:0.4; } }
       `}</style>
 
       <main style={{ background: "#f4f2ee", minHeight: "100vh", fontFamily: "Manrope, sans-serif", color: "#1a1a1a" }}>
@@ -279,9 +312,10 @@ export default function Home() {
           <span style={{ textTransform: "uppercase", opacity: 0.5 }}>Notion × Calendar Feed</span>
           <div style={{ display: "flex", alignItems: "center", gap: 20 }}>
             <span style={{ opacity: 0.5 }}>Loaded · {formatTime(pageLoadTime)}</span>
+            <span style={{ opacity: 0.5 }}>Now · {formatTime(now)}</span>
             {lastRefreshTime && (
               <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#22c55e", display: "inline-block", boxShadow: "0 0 6px #22c55e" }} />
+                <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#22c55e", display: "inline-block", boxShadow: "0 0 6px #22c55e", animation: "pulse 2s infinite" }} />
                 Last synced · {formatTime(lastRefreshTime)}
               </span>
             )}
@@ -294,6 +328,7 @@ export default function Home() {
           <div style={{ display: "flex", gap: 8 }}>
             <a href="#settings" style={{ padding: "8px 18px", borderRadius: 999, border: "1px solid #d8d5cd", background: "#fff", fontSize: 13, fontWeight: 500, textDecoration: "none", color: "#1a1a1a" }}>Settings</a>
             <a href="#calendars" style={{ padding: "8px 18px", borderRadius: 999, border: "1px solid #d8d5cd", background: "#fff", fontSize: 13, fontWeight: 500, textDecoration: "none", color: "#1a1a1a" }}>My Calendars</a>
+            <a href="#activity" style={{ padding: "8px 18px", borderRadius: 999, border: "1px solid #d8d5cd", background: "#fff", fontSize: 13, fontWeight: 500, textDecoration: "none", color: "#1a1a1a" }}>Activity</a>
           </div>
         </nav>
 
@@ -330,7 +365,6 @@ export default function Home() {
                 {editingId ? "Edit Feed" : "General Settings"}
               </h2>
             </div>
-
             <div style={{ display: "grid", gap: 24 }}>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 16 }}>
                 {[
@@ -342,7 +376,7 @@ export default function Home() {
                     </select>
                   )},
                   { label: "Calendar Name", content: (
-                    <input value={form.name} onChange={(e) => updateForm("name", e.target.value)} placeholder="Toast"
+                    <input value={form.name} onChange={(e) => updateForm("name", e.target.value)} placeholder="My Calendar"
                       style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontSize: 15, color: "#1a1a1a", outline: "none" }} />
                   )},
                   { label: "Refresh Rate", content: (
@@ -358,9 +392,7 @@ export default function Home() {
                   </div>
                 ))}
               </div>
-
               <div style={{ height: 1, background: "#e5e2dc" }} />
-
               <div>
                 <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 16 }}>Property Settings</div>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 16 }}>
@@ -390,9 +422,7 @@ export default function Home() {
                   </div>
                 </div>
               </div>
-
               <div style={{ height: 1, background: "#e5e2dc" }} />
-
               <div>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
                   <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86" }}>Filter Settings</div>
@@ -441,9 +471,7 @@ export default function Home() {
                   </div>
                 )}
               </div>
-
               <div style={{ height: 1, background: "#e5e2dc" }} />
-
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
                 <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer", color: "#4a4a48" }}>
                   <input type="checkbox" checked={Boolean(form.disabled)} onChange={(e) => updateForm("disabled", e.target.checked)} />
@@ -465,13 +493,12 @@ export default function Home() {
           </section>
 
           {/* My Calendars */}
-          <section id="calendars" style={{ background: "#fff", borderRadius: 28, border: "1px solid #e5e2dc", padding: "36px 40px" }}>
+          <section id="calendars" style={{ background: "#fff", borderRadius: 28, border: "1px solid #e5e2dc", padding: "36px 40px", marginBottom: 24 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 16, marginBottom: 32 }}>
               <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, letterSpacing: "0.12em", textTransform: "uppercase", color: "#8a8a86" }}>02</div>
               <div style={{ flex: 1, height: 1, background: "#e5e2dc" }} />
               <h2 style={{ margin: 0, fontFamily: "'Instrument Serif', serif", fontSize: 28, fontWeight: 400 }}>My Calendars</h2>
             </div>
-
             {feeds.length > 0 ? (
               <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                 {feeds.map((feed) => {
@@ -489,37 +516,29 @@ export default function Home() {
                             </span>
                             <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: "#8a8a86" }}>{database?.title ?? feed.databaseId}</span>
                           </div>
-                          {/* Last updated */}
                           <div style={{ marginTop: 6, fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: "#8a8a86" }}>
                             Last synced · {feed.lastUpdated ? formatTime(feed.lastUpdated) : "Never"}
                           </div>
                           {feed.errorMessage && <div style={{ marginTop: 6, fontSize: 12, color: "#c0392b" }}>{feed.errorMessage}</div>}
                         </div>
-
-                        {/* Action buttons */}
                         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                          <button onClick={() => refreshFeed(feed.id)} disabled={isRefreshing}
+                          <button onClick={() => refreshFeed(feed.id, feed.name)} disabled={isRefreshing}
                             style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "8px 18px", borderRadius: 999, border: "1px solid #d8d5cd", background: "#fff", fontSize: 12, fontWeight: 500, cursor: isRefreshing ? "not-allowed" : "pointer", opacity: isRefreshing ? 0.5 : 1 }}>
                             <span style={{ display: "inline-block", animation: isRefreshing ? "spin 1s linear infinite" : "none" }}>↻</span>
                             {isRefreshing ? "Syncing…" : "Sync"}
                           </button>
-                          <button onClick={() => editFeed(feed)}
-                            style={{ padding: "8px 18px", borderRadius: 999, border: "1px solid #d8d5cd", background: "#fff", fontSize: 12, fontWeight: 500, cursor: "pointer" }}>Edit</button>
-                          <button onClick={() => deleteFeed(feed.id)}
-                            style={{ padding: "8px 18px", borderRadius: 999, border: "1px solid #f5c2c2", background: "#fff5f5", fontSize: 12, fontWeight: 500, color: "#c0392b", cursor: "pointer" }}>Delete</button>
+                          <button onClick={() => editFeed(feed)} style={{ padding: "8px 18px", borderRadius: 999, border: "1px solid #d8d5cd", background: "#fff", fontSize: 12, fontWeight: 500, cursor: "pointer" }}>Edit</button>
+                          <button onClick={() => deleteFeed(feed.id)} style={{ padding: "8px 18px", borderRadius: 999, border: "1px solid #f5c2c2", background: "#fff5f5", fontSize: 12, fontWeight: 500, color: "#c0392b", cursor: "pointer" }}>Delete</button>
                         </div>
                       </div>
-
-                      {/* Calendar URL */}
                       <div style={{ marginTop: 16, display: "flex", gap: 8, alignItems: "center" }}>
                         <input readOnly value={feed.calendarUrl}
                           style={{ flex: 1, borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "10px 14px", fontSize: 12, fontFamily: "'JetBrains Mono', monospace", color: "#4a4a48", outline: "none", minWidth: 0 }} />
-                        <button onClick={() => copyUrl(feed.calendarUrl)}
-                          style={{ padding: "10px 18px", borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", fontSize: 12, fontWeight: 500, cursor: "pointer", whiteSpace: "nowrap" }}>Copy</button>
+                        <button onClick={() => copyUrl(feed.calendarUrl)} style={{ padding: "10px 18px", borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", fontSize: 12, fontWeight: 500, cursor: "pointer", whiteSpace: "nowrap" }}>Copy</button>
                       </div>
                       {isLocalUrl(feed.calendarUrl) && (
                         <div style={{ marginTop: 10, padding: "10px 14px", borderRadius: 10, border: "1px solid #fde68a", background: "#fffbeb", fontSize: 12, color: "#92400e" }}>
-                          Google / Apple Calendar cannot fetch localhost URLs. Deploy this app or use a public tunnel, then set NEXT_PUBLIC_BASE_URL.
+                          Google / Apple Calendar cannot fetch localhost URLs. Deploy this app or set NEXT_PUBLIC_BASE_URL to a public HTTPS URL.
                         </div>
                       )}
                     </div>
@@ -533,9 +552,52 @@ export default function Home() {
               </div>
             )}
           </section>
+
+          {/* Activity Log */}
+          <section id="activity" style={{ background: "#fff", borderRadius: 28, border: "1px solid #e5e2dc", padding: "36px 40px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 16, marginBottom: 32 }}>
+              <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, letterSpacing: "0.12em", textTransform: "uppercase", color: "#8a8a86" }}>03</div>
+              <div style={{ flex: 1, height: 1, background: "#e5e2dc" }} />
+              <h2 style={{ margin: 0, fontFamily: "'Instrument Serif', serif", fontSize: 28, fontWeight: 400 }}>Activity</h2>
+            </div>
+
+            {syncLogs.length > 0 ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 0 }}>
+                {syncLogs.map((log, i) => (
+                  <div key={log.id}
+                    style={{
+                      display: "flex", alignItems: "center", gap: 16, padding: "14px 0",
+                      borderTop: i > 0 ? "1px solid #e5e2dc" : "none",
+                      animation: i === 0 ? "fadeSlideIn 0.3s ease" : "none"
+                    }}>
+                    {/* dot */}
+                    <span style={{ width: 8, height: 8, borderRadius: "50%", background: log.status === "success" ? "#22c55e" : "#ef4444", flexShrink: 0 }} />
+                    {/* time */}
+                    <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: "#8a8a86", whiteSpace: "nowrap", minWidth: 120 }}>
+                      {formatTime(log.time)}
+                    </span>
+                    {/* feed name */}
+                    <span style={{ fontFamily: "'Instrument Serif', serif", fontSize: 18, flex: 1 }}>{log.feedName}</span>
+                    {/* status */}
+                    <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, letterSpacing: "0.08em", textTransform: "uppercase", color: log.status === "success" ? "#22c55e" : "#ef4444" }}>
+                      {log.status === "success" ? "Synced" : "Error"}
+                    </span>
+                    {log.message && (
+                      <span style={{ fontSize: 12, color: "#c0392b", maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{log.message}</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div style={{ padding: "32px 0", textAlign: "center" }}>
+                <div style={{ fontFamily: "'Instrument Serif', serif", fontSize: 24, color: "#b8b6b0", marginBottom: 8 }}>no activity yet.</div>
+                <div style={{ fontSize: 13, color: "#8a8a86" }}>Sync activity will appear here when you manually sync or when Google / Apple Calendar fetches your feed.</div>
+              </div>
+            )}
+          </section>
+
         </div>
       </main>
-      <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
     </>
   );
 }
