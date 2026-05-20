@@ -15,12 +15,13 @@ export async function POST(
     if (feed.disabled) throw new AppError("Feed is disabled.", 400);
 
     await validateFeedSettings(feed);
-    await getFeedEvents(feed);
+    const events = await getFeedEvents(feed);
+    const eventCount = events.length;
 
     const lastUpdated = new Date().toISOString();
     await updateFeedStatus(feed.id, { state: "available", lastUpdated });
 
-    return Response.json({ ok: true, lastUpdated });
+    return Response.json({ ok: true, lastUpdated, eventCount });
   } catch (error) {
     try {
       await updateFeedStatus(feedId, {
