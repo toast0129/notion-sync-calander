@@ -65,19 +65,22 @@ function stateLabel(state: CalendarFeed["state"]) {
   return "Error";
 }
 
-function stateDot(state: CalendarFeed["state"]) {
-  if (state === "available") return "bg-emerald-500";
-  if (state === "disabled") return "bg-slate-400";
-  return "bg-red-500";
+function stateDotColor(state: CalendarFeed["state"]) {
+  if (state === "available") return "#22c55e";
+  if (state === "disabled") return "#94a3b8";
+  return "#ef4444";
 }
 
 function isLocalUrl(url: string) {
   return url.includes("localhost") || url.includes("127.0.0.1") || url.includes("[::1]");
 }
 
-const inputCls = `w-full rounded-xl border border-[#d8d5cd] bg-[#f4f2ee] px-4 py-3 font-[Manrope,sans-serif] text-[15px] text-[#1a1a1a] outline-none transition focus:border-[#1a1a1a]`;
-const selectCls = inputCls;
-const labelCls = `block font-[JetBrains_Mono,monospace] text-[10px] uppercase tracking-[0.1em] text-[#8a8a86] mb-2`;
+function formatTime(iso: string) {
+  return new Date(iso).toLocaleString("zh-TW", {
+    month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit"
+  });
+}
 
 export default function Home() {
   const [databases, setDatabases] = useState<DatabaseSummary[]>([]);
@@ -87,8 +90,11 @@ export default function Home() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [propertiesLoading, setPropertiesLoading] = useState(false);
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [pageLoadTime] = useState(() => new Date().toISOString());
+  const [lastRefreshTime, setLastRefreshTime] = useState<string | null>(null);
 
   const propertyByName = useMemo(
     () => new Map(properties.map((p) => [p.name, p])),
@@ -112,6 +118,7 @@ export default function Home() {
       ]);
       setDatabases(databasePayload.databases);
       setFeeds(feedPayload.feeds);
+      setLastRefreshTime(new Date().toISOString());
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load data.");
     } finally {
@@ -218,6 +225,23 @@ export default function Home() {
     }
   }
 
+  async function refreshFeed(feedId: string) {
+    setRefreshingId(feedId);
+    setError("");
+    try {
+      const payload = await api<{ ok: boolean; lastUpdated: string }>(
+        `/api/feeds/${feedId}/refresh`, { method: "POST" }
+      );
+      setFeeds((c) => c.map((f) => f.id === feedId ? { ...f, state: "available", lastUpdated: payload.lastUpdated } : f));
+      setLastRefreshTime(payload.lastUpdated);
+      setNotice("Calendar refreshed successfully.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to refresh feed.");
+    } finally {
+      setRefreshingId(null);
+    }
+  }
+
   async function copyUrl(url: string) {
     try {
       await navigator.clipboard.writeText(url);
@@ -237,15 +261,33 @@ export default function Home() {
   const titleProperties = properties.filter((p) => p.type === "title");
   const optionalProperties = properties.filter((p) => p.type !== "date");
 
+  const s = (obj: React.CSSProperties) => obj;
+
   return (
     <>
       <style>{`
         @import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Manrope:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap');
         *, *::before, *::after { box-sizing: border-box; }
         body { margin: 0; background: #f4f2ee; }
+        select, input, button { font-family: inherit; }
       `}</style>
 
       <main style={{ background: "#f4f2ee", minHeight: "100vh", fontFamily: "Manrope, sans-serif", color: "#1a1a1a" }}>
+
+        {/* Top status bar */}
+        <div style={{ background: "#1a1a1a", color: "#f4f2ee", padding: "8px 36px", display: "flex", alignItems: "center", justifyContent: "space-between", fontFamily: "'JetBrains Mono', monospace", fontSize: 11, letterSpacing: "0.08em" }}>
+          <span style={{ textTransform: "uppercase", opacity: 0.5 }}>Notion × Calendar Feed</span>
+          <div style={{ display: "flex", alignItems: "center", gap: 20 }}>
+            <span style={{ opacity: 0.5 }}>Loaded · {formatTime(pageLoadTime)}</span>
+            {lastRefreshTime && (
+              <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#22c55e", display: "inline-block", boxShadow: "0 0 6px #22c55e" }} />
+                Last synced · {formatTime(lastRefreshTime)}
+              </span>
+            )}
+          </div>
+        </div>
+
         {/* Nav */}
         <nav style={{ maxWidth: 1280, margin: "0 auto", padding: "20px 36px", display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #d8d5cd" }}>
           <div style={{ fontFamily: "'Instrument Serif', serif", fontSize: 22, fontStyle: "italic" }}>notion · cal</div>
@@ -264,13 +306,10 @@ export default function Home() {
               <h1 style={{ fontFamily: "'Instrument Serif', serif", fontSize: "clamp(48px, 8vw, 96px)", lineHeight: 0.9, letterSpacing: "-0.02em", margin: 0, fontWeight: 400 }}>
                 calendar.<br />feed.
               </h1>
-              <button
-                onClick={() => { setEditingId(null); setForm(emptyForm); setProperties([]); setNotice(""); setError(""); }}
-                disabled={loading}
-                style={{ display: "inline-flex", alignItems: "center", gap: 10, background: "#fff", border: "1px solid #d8d5cd", borderRadius: 999, padding: "10px 10px 10px 22px", fontSize: 13, fontWeight: 500, cursor: "pointer", fontFamily: "Manrope, sans-serif" }}
-              >
+              <button onClick={() => { setEditingId(null); setForm(emptyForm); setProperties([]); setNotice(""); setError(""); }} disabled={loading}
+                style={{ display: "inline-flex", alignItems: "center", gap: 10, background: "#fff", border: "1px solid #d8d5cd", borderRadius: 999, padding: "10px 10px 10px 22px", fontSize: 13, fontWeight: 500, cursor: "pointer" }}>
                 New Calendar Feed
-                <span style={{ width: 32, height: 32, background: "#1a1a1a", color: "#f4f2ee", borderRadius: "50%", display: "grid", placeItems: "center", fontSize: 18, lineHeight: 1 }}>+</span>
+                <span style={{ width: 32, height: 32, background: "#1a1a1a", color: "#f4f2ee", borderRadius: "50%", display: "grid", placeItems: "center", fontSize: 18 }}>+</span>
               </button>
             </div>
             <p style={{ marginTop: 20, maxWidth: 560, fontSize: 14, color: "#4a4a48", lineHeight: 1.6 }}>
@@ -279,12 +318,8 @@ export default function Home() {
           </header>
 
           {/* Alerts */}
-          {error && (
-            <div style={{ marginBottom: 20, padding: "14px 18px", borderRadius: 14, border: "1px solid #f5c2c2", background: "#fff5f5", fontSize: 13, color: "#c0392b" }}>{error}</div>
-          )}
-          {notice && (
-            <div style={{ marginBottom: 20, padding: "14px 18px", borderRadius: 14, border: "1px solid #b7e4c7", background: "#f0faf4", fontSize: 13, color: "#1a7a40" }}>{notice}</div>
-          )}
+          {error && <div style={{ marginBottom: 20, padding: "14px 18px", borderRadius: 14, border: "1px solid #f5c2c2", background: "#fff5f5", fontSize: 13, color: "#c0392b" }}>{error}</div>}
+          {notice && <div style={{ marginBottom: 20, padding: "14px 18px", borderRadius: 14, border: "1px solid #b7e4c7", background: "#f0faf4", fontSize: 13, color: "#1a7a40" }}>{notice}</div>}
 
           {/* Settings card */}
           <section id="settings" style={{ background: "#fff", borderRadius: 28, border: "1px solid #e5e2dc", padding: "36px 40px", marginBottom: 24 }}>
@@ -297,63 +332,50 @@ export default function Home() {
             </div>
 
             <div style={{ display: "grid", gap: 24 }}>
-              {/* Row 1 */}
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 16 }}>
-                <div>
-                  <label style={{ display: "block", fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 8 }}>Notion Database</label>
-                  <select className="notion-input" value={form.databaseId} onChange={(e) => handleDatabaseChange(e.target.value)}
-                    style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontFamily: "Manrope, sans-serif", fontSize: 15, color: "#1a1a1a", outline: "none" }}>
-                    <option value="">Select database</option>
-                    {databases.map((db) => <option key={db.id} value={db.id}>{db.title}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label style={{ display: "block", fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 8 }}>Calendar Name</label>
-                  <input value={form.name} onChange={(e) => updateForm("name", e.target.value)} placeholder="Toast"
-                    style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontFamily: "Manrope, sans-serif", fontSize: 15, color: "#1a1a1a", outline: "none" }} />
-                </div>
-                <div>
-                  <label style={{ display: "block", fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 8 }}>Refresh Rate</label>
-                  <select value={form.refreshRate} onChange={(e) => updateForm("refreshRate", Number(e.target.value))}
-                    style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontFamily: "Manrope, sans-serif", fontSize: 15, color: "#1a1a1a", outline: "none" }}>
-                    {refreshRates.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
-                  </select>
-                </div>
+                {[
+                  { label: "Notion Database", content: (
+                    <select value={form.databaseId} onChange={(e) => handleDatabaseChange(e.target.value)}
+                      style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontSize: 15, color: "#1a1a1a", outline: "none" }}>
+                      <option value="">{loading ? "Loading..." : "Select database"}</option>
+                      {databases.map((db) => <option key={db.id} value={db.id}>{db.title}</option>)}
+                    </select>
+                  )},
+                  { label: "Calendar Name", content: (
+                    <input value={form.name} onChange={(e) => updateForm("name", e.target.value)} placeholder="Toast"
+                      style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontSize: 15, color: "#1a1a1a", outline: "none" }} />
+                  )},
+                  { label: "Refresh Rate", content: (
+                    <select value={form.refreshRate} onChange={(e) => updateForm("refreshRate", Number(e.target.value))}
+                      style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontSize: 15, color: "#1a1a1a", outline: "none" }}>
+                      {refreshRates.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+                    </select>
+                  )}
+                ].map(({ label, content }) => (
+                  <div key={label}>
+                    <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 8 }}>{label}</div>
+                    {content}
+                  </div>
+                ))}
               </div>
 
-              {/* Divider */}
               <div style={{ height: 1, background: "#e5e2dc" }} />
 
-              {/* Row 2 - Property Settings */}
               <div>
                 <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 16 }}>Property Settings</div>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 16 }}>
+                  {[
+                    { label: "Date property *", el: <select value={form.dateProperty} onChange={(e) => updateForm("dateProperty", e.target.value)} disabled={propertiesLoading} style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontSize: 15, outline: "none" }}><option value="">Select date field</option>{dateProperties.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}</select> },
+                    { label: "Title property *", el: <select value={form.titleProperty} onChange={(e) => updateForm("titleProperty", e.target.value)} disabled={propertiesLoading} style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontSize: 15, outline: "none" }}><option value="">Select title field</option>{titleProperties.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}</select> },
+                    { label: "Location property", el: <select value={form.locationProperty ?? ""} onChange={(e) => updateForm("locationProperty", e.target.value)} disabled={propertiesLoading} style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontSize: 15, outline: "none" }}><option value="">None</option>{optionalProperties.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}</select> },
+                  ].map(({ label, el }) => (
+                    <div key={label}>
+                      <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 8 }}>{label}</div>
+                      {el}
+                    </div>
+                  ))}
                   <div>
-                    <label style={{ display: "block", fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 8 }}>Date property *</label>
-                    <select value={form.dateProperty} onChange={(e) => updateForm("dateProperty", e.target.value)} disabled={propertiesLoading}
-                      style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontFamily: "Manrope, sans-serif", fontSize: 15, color: "#1a1a1a", outline: "none" }}>
-                      <option value="">Select date field</option>
-                      {dateProperties.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
-                    </select>
-                  </div>
-                  <div>
-                    <label style={{ display: "block", fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 8 }}>Title property *</label>
-                    <select value={form.titleProperty} onChange={(e) => updateForm("titleProperty", e.target.value)} disabled={propertiesLoading}
-                      style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontFamily: "Manrope, sans-serif", fontSize: 15, color: "#1a1a1a", outline: "none" }}>
-                      <option value="">Select title field</option>
-                      {titleProperties.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
-                    </select>
-                  </div>
-                  <div>
-                    <label style={{ display: "block", fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 8 }}>Location property</label>
-                    <select value={form.locationProperty ?? ""} onChange={(e) => updateForm("locationProperty", e.target.value)} disabled={propertiesLoading}
-                      style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontFamily: "Manrope, sans-serif", fontSize: 15, color: "#1a1a1a", outline: "none" }}>
-                      <option value="">None</option>
-                      {optionalProperties.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
-                    </select>
-                  </div>
-                  <div>
-                    <label style={{ display: "block", fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 8 }}>Description properties</label>
+                    <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 8 }}>Description properties</div>
                     {form.databaseId ? (
                       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                         {optionalProperties.map((p) => (
@@ -364,24 +386,18 @@ export default function Home() {
                           </label>
                         ))}
                       </div>
-                    ) : (
-                      <div style={{ fontSize: 13, color: "#8a8a86", padding: "12px 0" }}>Select a database first.</div>
-                    )}
+                    ) : <div style={{ fontSize: 13, color: "#8a8a86" }}>Select a database first.</div>}
                   </div>
                 </div>
               </div>
 
-              {/* Divider */}
               <div style={{ height: 1, background: "#e5e2dc" }} />
 
-              {/* Filter Settings */}
               <div>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
                   <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86" }}>Filter Settings</div>
                   {properties.length > 0 && (
-                    <button onClick={addFilter} style={{ padding: "6px 16px", borderRadius: 999, border: "1px solid #d8d5cd", background: "#fff", fontSize: 12, fontWeight: 500, cursor: "pointer", fontFamily: "Manrope, sans-serif" }}>
-                      + Add filter
-                    </button>
+                    <button onClick={addFilter} style={{ padding: "6px 16px", borderRadius: 999, border: "1px solid #d8d5cd", background: "#fff", fontSize: 12, fontWeight: 500, cursor: "pointer" }}>+ Add filter</button>
                   )}
                 </div>
                 {form.filters.length > 0 ? (
@@ -392,39 +408,29 @@ export default function Home() {
                       const needsValue = filter.operator !== "is_empty" && filter.operator !== "is_not_empty";
                       return (
                         <div key={index} style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", padding: "14px 16px", borderRadius: 14, background: "#f4f2ee", border: "1px solid #e5e2dc" }}>
-                          <select value={filter.property} onChange={(e) => updateFilter(index, { property: e.target.value })}
-                            style={{ borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "8px 12px", fontSize: 13, outline: "none" }}>
+                          <select value={filter.property} onChange={(e) => updateFilter(index, { property: e.target.value })} style={{ borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "8px 12px", fontSize: 13, outline: "none" }}>
                             {properties.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
                           </select>
-                          <select value={filter.operator} onChange={(e) => updateFilter(index, { operator: e.target.value as FilterOperator })}
-                            style={{ borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "8px 12px", fontSize: 13, outline: "none" }}>
+                          <select value={filter.operator} onChange={(e) => updateFilter(index, { operator: e.target.value as FilterOperator })} style={{ borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "8px 12px", fontSize: 13, outline: "none" }}>
                             {operators.map((op) => <option key={op} value={op}>{labelize(op)}</option>)}
                           </select>
                           {needsValue && (
                             property?.type === "checkbox" ? (
-                              <select value={String(filter.value)} onChange={(e) => updateFilter(index, { value: e.target.value === "true" })}
-                                style={{ borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "8px 12px", fontSize: 13, outline: "none" }}>
-                                <option value="true">true</option>
-                                <option value="false">false</option>
+                              <select value={String(filter.value)} onChange={(e) => updateFilter(index, { value: e.target.value === "true" })} style={{ borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "8px 12px", fontSize: 13, outline: "none" }}>
+                                <option value="true">true</option><option value="false">false</option>
                               </select>
                             ) : property?.type === "date" ? (
-                              <input type="date" value={String(filter.value)} onChange={(e) => updateFilter(index, { value: e.target.value })}
-                                style={{ borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "8px 12px", fontSize: 13, outline: "none" }} />
+                              <input type="date" value={String(filter.value)} onChange={(e) => updateFilter(index, { value: e.target.value })} style={{ borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "8px 12px", fontSize: 13, outline: "none" }} />
                             ) : property?.options?.length ? (
-                              <select value={String(filter.value)} onChange={(e) => updateFilter(index, { value: e.target.value })}
-                                style={{ borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "8px 12px", fontSize: 13, outline: "none" }}>
+                              <select value={String(filter.value)} onChange={(e) => updateFilter(index, { value: e.target.value })} style={{ borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "8px 12px", fontSize: 13, outline: "none" }}>
                                 <option value="">Select value</option>
                                 {property.options.map((opt) => <option key={opt} value={opt}>{opt}</option>)}
                               </select>
                             ) : (
-                              <input placeholder="Value" value={String(filter.value)} onChange={(e) => updateFilter(index, { value: e.target.value })}
-                                style={{ borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "8px 12px", fontSize: 13, outline: "none" }} />
+                              <input placeholder="Value" value={String(filter.value)} onChange={(e) => updateFilter(index, { value: e.target.value })} style={{ borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "8px 12px", fontSize: 13, outline: "none" }} />
                             )
                           )}
-                          <button onClick={() => removeFilter(index)}
-                            style={{ padding: "8px 14px", borderRadius: 10, border: "1px solid #f5c2c2", background: "#fff5f5", fontSize: 12, color: "#c0392b", cursor: "pointer", fontFamily: "Manrope, sans-serif" }}>
-                            Remove
-                          </button>
+                          <button onClick={() => removeFilter(index)} style={{ padding: "8px 14px", borderRadius: 10, border: "1px solid #f5c2c2", background: "#fff5f5", fontSize: 12, color: "#c0392b", cursor: "pointer" }}>Remove</button>
                         </div>
                       );
                     })}
@@ -436,10 +442,8 @@ export default function Home() {
                 )}
               </div>
 
-              {/* Divider */}
               <div style={{ height: 1, background: "#e5e2dc" }} />
 
-              {/* Footer actions */}
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
                 <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer", color: "#4a4a48" }}>
                   <input type="checkbox" checked={Boolean(form.disabled)} onChange={(e) => updateForm("disabled", e.target.checked)} />
@@ -448,12 +452,10 @@ export default function Home() {
                 <div style={{ display: "flex", gap: 10 }}>
                   {editingId && (
                     <button onClick={() => { setEditingId(null); setForm(emptyForm); setProperties([]); }}
-                      style={{ padding: "12px 24px", borderRadius: 999, border: "1px solid #d8d5cd", background: "#fff", fontSize: 13, fontWeight: 500, cursor: "pointer", fontFamily: "Manrope, sans-serif" }}>
-                      Cancel
-                    </button>
+                      style={{ padding: "12px 24px", borderRadius: 999, border: "1px solid #d8d5cd", background: "#fff", fontSize: 13, fontWeight: 500, cursor: "pointer" }}>Cancel</button>
                   )}
                   <button onClick={saveFeed} disabled={loading || propertiesLoading}
-                    style={{ display: "inline-flex", alignItems: "center", gap: 10, background: "#fff", border: "1px solid #d8d5cd", borderRadius: 999, padding: "10px 10px 10px 22px", fontSize: 13, fontWeight: 500, cursor: loading ? "not-allowed" : "pointer", fontFamily: "Manrope, sans-serif", opacity: loading ? 0.5 : 1 }}>
+                    style={{ display: "inline-flex", alignItems: "center", gap: 10, background: "#fff", border: "1px solid #d8d5cd", borderRadius: 999, padding: "10px 10px 10px 22px", fontSize: 13, fontWeight: 500, cursor: loading ? "not-allowed" : "pointer", opacity: loading ? 0.5 : 1 }}>
                     {loading ? "Saving…" : "Save"}
                     <span style={{ width: 32, height: 32, background: "#1a1a1a", color: "#f4f2ee", borderRadius: "50%", display: "grid", placeItems: "center", fontSize: 16 }}>→</span>
                   </button>
@@ -474,34 +476,37 @@ export default function Home() {
               <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                 {feeds.map((feed) => {
                   const database = databases.find((db) => db.id === feed.databaseId);
+                  const isRefreshing = refreshingId === feed.id;
                   return (
                     <div key={feed.id} style={{ borderRadius: 18, border: "1px solid #e5e2dc", background: "#f4f2ee", padding: "24px 28px" }}>
                       <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
                         <div>
-                          <div style={{ fontFamily: "'Instrument Serif', serif", fontSize: 22, fontWeight: 400, marginBottom: 4 }}>{feed.name}</div>
+                          <div style={{ fontFamily: "'Instrument Serif', serif", fontSize: 22, fontWeight: 400, marginBottom: 6 }}>{feed.name}</div>
                           <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
                             <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: "'JetBrains Mono', monospace", fontSize: 11, letterSpacing: "0.08em", textTransform: "uppercase", color: "#4a4a48" }}>
-                              <span style={{ width: 6, height: 6, borderRadius: "50%", background: stateDot(feed.state) === "bg-emerald-500" ? "#22c55e" : stateDot(feed.state) === "bg-red-500" ? "#ef4444" : "#94a3b8", display: "inline-block" }} />
+                              <span style={{ width: 6, height: 6, borderRadius: "50%", background: stateDotColor(feed.state), display: "inline-block" }} />
                               {stateLabel(feed.state)}
                             </span>
                             <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: "#8a8a86" }}>{database?.title ?? feed.databaseId}</span>
-                            {feed.lastUpdated && (
-                              <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: "#8a8a86" }}>{new Date(feed.lastUpdated).toLocaleString()}</span>
-                            )}
                           </div>
-                          {feed.errorMessage && (
-                            <div style={{ marginTop: 6, fontSize: 12, color: "#c0392b" }}>{feed.errorMessage}</div>
-                          )}
+                          {/* Last updated */}
+                          <div style={{ marginTop: 6, fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: "#8a8a86" }}>
+                            Last synced · {feed.lastUpdated ? formatTime(feed.lastUpdated) : "Never"}
+                          </div>
+                          {feed.errorMessage && <div style={{ marginTop: 6, fontSize: 12, color: "#c0392b" }}>{feed.errorMessage}</div>}
                         </div>
-                        <div style={{ display: "flex", gap: 8 }}>
+
+                        {/* Action buttons */}
+                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                          <button onClick={() => refreshFeed(feed.id)} disabled={isRefreshing}
+                            style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "8px 18px", borderRadius: 999, border: "1px solid #d8d5cd", background: "#fff", fontSize: 12, fontWeight: 500, cursor: isRefreshing ? "not-allowed" : "pointer", opacity: isRefreshing ? 0.5 : 1 }}>
+                            <span style={{ display: "inline-block", animation: isRefreshing ? "spin 1s linear infinite" : "none" }}>↻</span>
+                            {isRefreshing ? "Syncing…" : "Sync"}
+                          </button>
                           <button onClick={() => editFeed(feed)}
-                            style={{ padding: "8px 18px", borderRadius: 999, border: "1px solid #d8d5cd", background: "#fff", fontSize: 12, fontWeight: 500, cursor: "pointer", fontFamily: "Manrope, sans-serif" }}>
-                            Edit
-                          </button>
+                            style={{ padding: "8px 18px", borderRadius: 999, border: "1px solid #d8d5cd", background: "#fff", fontSize: 12, fontWeight: 500, cursor: "pointer" }}>Edit</button>
                           <button onClick={() => deleteFeed(feed.id)}
-                            style={{ padding: "8px 18px", borderRadius: 999, border: "1px solid #f5c2c2", background: "#fff5f5", fontSize: 12, fontWeight: 500, color: "#c0392b", cursor: "pointer", fontFamily: "Manrope, sans-serif" }}>
-                            Delete
-                          </button>
+                            style={{ padding: "8px 18px", borderRadius: 999, border: "1px solid #f5c2c2", background: "#fff5f5", fontSize: 12, fontWeight: 500, color: "#c0392b", cursor: "pointer" }}>Delete</button>
                         </div>
                       </div>
 
@@ -510,9 +515,7 @@ export default function Home() {
                         <input readOnly value={feed.calendarUrl}
                           style={{ flex: 1, borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "10px 14px", fontSize: 12, fontFamily: "'JetBrains Mono', monospace", color: "#4a4a48", outline: "none", minWidth: 0 }} />
                         <button onClick={() => copyUrl(feed.calendarUrl)}
-                          style={{ padding: "10px 18px", borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", fontSize: 12, fontWeight: 500, cursor: "pointer", fontFamily: "Manrope, sans-serif", whiteSpace: "nowrap" }}>
-                          Copy
-                        </button>
+                          style={{ padding: "10px 18px", borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", fontSize: 12, fontWeight: 500, cursor: "pointer", whiteSpace: "nowrap" }}>Copy</button>
                       </div>
                       {isLocalUrl(feed.calendarUrl) && (
                         <div style={{ marginTop: 10, padding: "10px 14px", borderRadius: 10, border: "1px solid #fde68a", background: "#fffbeb", fontSize: 12, color: "#92400e" }}>
@@ -532,6 +535,7 @@ export default function Home() {
           </section>
         </div>
       </main>
+      <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
     </>
   );
 }
