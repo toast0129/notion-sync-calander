@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type {
   CalendarFeed,
   CalendarFeedInput,
@@ -15,15 +15,6 @@ type DatabaseSummary = {
   title: string;
   url: string;
   lastEditedTime?: string;
-};
-
-type RefreshLog = {
-  id: string;
-  feedId: string;
-  feedName: string;
-  message: string;
-  createdAt: string;
-  tone: "success" | "error" | "info";
 };
 
 const refreshRates = [
@@ -63,32 +54,30 @@ function labelize(value: string) {
 }
 
 function normalizeFilterValue(operator: FilterOperator, type?: NotionPropertyType) {
-  if (operator === "is_empty" || operator === "is_not_empty") {
-    return "";
-  }
-
-  if (type === "checkbox") {
-    return true;
-  }
-
+  if (operator === "is_empty" || operator === "is_not_empty") return "";
+  if (type === "checkbox") return true;
   return "";
 }
 
-function stateClass(state: CalendarFeed["state"]) {
-  if (state === "available") {
-    return "bg-emerald-50 text-emerald-700 ring-emerald-200";
-  }
+function stateLabel(state: CalendarFeed["state"]) {
+  if (state === "available") return "Available";
+  if (state === "disabled") return "Disabled";
+  return "Error";
+}
 
-  if (state === "disabled") {
-    return "bg-slate-100 text-slate-600 ring-slate-200";
-  }
-
-  return "bg-red-50 text-red-700 ring-red-200";
+function stateDot(state: CalendarFeed["state"]) {
+  if (state === "available") return "bg-emerald-500";
+  if (state === "disabled") return "bg-slate-400";
+  return "bg-red-500";
 }
 
 function isLocalUrl(url: string) {
   return url.includes("localhost") || url.includes("127.0.0.1") || url.includes("[::1]");
 }
+
+const inputCls = `w-full rounded-xl border border-[#d8d5cd] bg-[#f4f2ee] px-4 py-3 font-[Manrope,sans-serif] text-[15px] text-[#1a1a1a] outline-none transition focus:border-[#1a1a1a]`;
+const selectCls = inputCls;
+const labelCls = `block font-[JetBrains_Mono,monospace] text-[10px] uppercase tracking-[0.1em] text-[#8a8a86] mb-2`;
 
 export default function Home() {
   const [databases, setDatabases] = useState<DatabaseSummary[]>([]);
@@ -98,33 +87,24 @@ export default function Home() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [propertiesLoading, setPropertiesLoading] = useState(false);
-  const [refreshingId, setRefreshingId] = useState<string | null>(null);
-  const [autoNotifyIds, setAutoNotifyIds] = useState<string[]>([]);
-  const [refreshLogs, setRefreshLogs] = useState<RefreshLog[]>([]);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const lastEventCounts = useRef<Record<string, number>>({});
 
   const propertyByName = useMemo(
-    () => new Map(properties.map((property) => [property.name, property])),
+    () => new Map(properties.map((p) => [p.name, p])),
     [properties]
   );
 
   async function api<T>(url: string, init?: RequestInit): Promise<T> {
     const response = await fetch(url, init);
     const payload = await response.json().catch(() => ({}));
-
-    if (!response.ok) {
-      throw new Error(payload.error || "Request failed.");
-    }
-
+    if (!response.ok) throw new Error(payload.error || "Request failed.");
     return payload as T;
   }
 
   async function loadInitialData() {
     setLoading(true);
     setError("");
-
     try {
       const [databasePayload, feedPayload] = await Promise.all([
         api<{ databases: DatabaseSummary[] }>("/api/notion/databases"),
@@ -132,160 +112,86 @@ export default function Home() {
       ]);
       setDatabases(databasePayload.databases);
       setFeeds(feedPayload.feeds);
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Failed to load data.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to load data.");
     } finally {
       setLoading(false);
     }
   }
 
   async function loadProperties(databaseId: string, keepMapping = false) {
-    if (!databaseId) {
-      setProperties([]);
-      return;
-    }
-
+    if (!databaseId) { setProperties([]); return; }
     setPropertiesLoading(true);
     setError("");
-
     try {
       const payload = await api<{ properties: PropertySummary[] }>(
         `/api/notion/databases/${encodeURIComponent(databaseId)}/properties`
       );
       setProperties(payload.properties);
-
       if (!keepMapping) {
-        const date = payload.properties.find((property) => property.type === "date")?.name ?? "";
-        const title = payload.properties.find((property) => property.type === "title")?.name ?? "";
-        setForm((current) => ({
-          ...current,
-          dateProperty: date,
-          titleProperty: title,
-          locationProperty: "",
-          descriptionProperties: [],
-          filters: []
-        }));
+        const date = payload.properties.find((p) => p.type === "date")?.name ?? "";
+        const title = payload.properties.find((p) => p.type === "title")?.name ?? "";
+        setForm((c) => ({ ...c, dateProperty: date, titleProperty: title, locationProperty: "", descriptionProperties: [], filters: [] }));
       }
-    } catch (requestError) {
+    } catch (e) {
       setProperties([]);
-      setError(requestError instanceof Error ? requestError.message : "Failed to load properties.");
+      setError(e instanceof Error ? e.message : "Failed to load properties.");
     } finally {
       setPropertiesLoading(false);
     }
   }
 
-  useEffect(() => {
-    loadInitialData();
-  }, []);
-
-  useEffect(() => {
-    if (!autoNotifyIds.length) {
-      return;
-    }
-
-    const intervals = feeds
-      .filter((feed) => autoNotifyIds.includes(feed.id) && !feed.disabled)
-      .map((feed) => {
-        const interval = Math.max(feed.refreshRate, 60) * 1000;
-        return window.setInterval(() => {
-          refreshFeed(feed.id, { notify: true });
-        }, interval);
-      });
-
-    return () => {
-      intervals.forEach((interval) => window.clearInterval(interval));
-    };
-  }, [autoNotifyIds, feeds]);
+  useEffect(() => { loadInitialData(); }, []);
 
   function updateForm<K extends keyof CalendarFeedInput>(key: K, value: CalendarFeedInput[K]) {
-    setForm((current) => ({ ...current, [key]: value }));
+    setForm((c) => ({ ...c, [key]: value }));
   }
 
   function handleDatabaseChange(databaseId: string) {
     const database = databases.find((item) => item.id === databaseId);
-    setForm((current) => ({
-      ...current,
-      databaseId,
-      name: current.name || database?.title || ""
-    }));
+    setForm((c) => ({ ...c, databaseId, name: c.name || database?.title || "" }));
     loadProperties(databaseId);
   }
 
   function addFilter() {
-    const firstProperty = properties[0];
-
-    if (!firstProperty) {
-      return;
-    }
-
-    const operator = operatorsByType[firstProperty.type][0];
-    const filter: FeedFilter = {
-      property: firstProperty.name,
-      operator,
-      value: normalizeFilterValue(operator, firstProperty.type)
-    };
-
-    updateForm("filters", [...form.filters, filter]);
+    const first = properties[0];
+    if (!first) return;
+    const operator = operatorsByType[first.type][0];
+    updateForm("filters", [...form.filters, { property: first.name, operator, value: normalizeFilterValue(operator, first.type) }]);
   }
 
   function updateFilter(index: number, patch: Partial<FeedFilter>) {
-    const filters = form.filters.map((filter, currentIndex) => {
-      if (currentIndex !== index) {
-        return filter;
-      }
-
-      const nextFilter = { ...filter, ...patch };
-      const property = propertyByName.get(nextFilter.property);
-
+    const filters = form.filters.map((filter, i) => {
+      if (i !== index) return filter;
+      const next = { ...filter, ...patch };
+      const property = propertyByName.get(next.property);
       if (patch.property) {
         const operator = operatorsByType[property?.type ?? "rich_text"][0];
-        nextFilter.operator = operator;
-        nextFilter.value = normalizeFilterValue(operator, property?.type);
+        next.operator = operator;
+        next.value = normalizeFilterValue(operator, property?.type);
       }
-
-      if (patch.operator) {
-        nextFilter.value = normalizeFilterValue(patch.operator, property?.type);
-      }
-
-      return nextFilter;
+      if (patch.operator) next.value = normalizeFilterValue(patch.operator, property?.type);
+      return next;
     });
-
     updateForm("filters", filters);
   }
 
   function removeFilter(index: number) {
-    updateForm(
-      "filters",
-      form.filters.filter((_, currentIndex) => currentIndex !== index)
-    );
+    updateForm("filters", form.filters.filter((_, i) => i !== index));
   }
 
   async function saveFeed() {
-    setLoading(true);
-    setError("");
-    setNotice("");
-
+    setLoading(true); setError(""); setNotice("");
     try {
       const payload = await api<{ feed: CalendarFeed }>(
         editingId ? `/api/feeds/${editingId}` : "/api/feeds",
-        {
-          method: editingId ? "PUT" : "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(form)
-        }
+        { method: editingId ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(form) }
       );
-
-      setFeeds((current) =>
-        editingId
-          ? current.map((feed) => (feed.id === editingId ? payload.feed : feed))
-          : [payload.feed, ...current]
-      );
+      setFeeds((c) => editingId ? c.map((f) => (f.id === editingId ? payload.feed : f)) : [payload.feed, ...c]);
       setNotice("Calendar feed saved. Copy the URL from My Calendars.");
-      setEditingId(null);
-      setForm(emptyForm);
-      setProperties([]);
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Failed to save feed.");
+      setEditingId(null); setForm(emptyForm); setProperties([]);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to save feed.");
     } finally {
       setLoading(false);
     }
@@ -293,40 +199,20 @@ export default function Home() {
 
   async function editFeed(feed: CalendarFeed) {
     setEditingId(feed.id);
-    setForm({
-      name: feed.name,
-      databaseId: feed.databaseId,
-      refreshRate: feed.refreshRate,
-      dateProperty: feed.dateProperty,
-      titleProperty: feed.titleProperty,
-      locationProperty: feed.locationProperty ?? "",
-      descriptionProperties: feed.descriptionProperties,
-      filters: feed.filters,
-      disabled: feed.disabled
-    });
+    setForm({ name: feed.name, databaseId: feed.databaseId, refreshRate: feed.refreshRate, dateProperty: feed.dateProperty, titleProperty: feed.titleProperty, locationProperty: feed.locationProperty ?? "", descriptionProperties: feed.descriptionProperties, filters: feed.filters, disabled: feed.disabled });
     await loadProperties(feed.databaseId, true);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   async function deleteFeed(feedId: string) {
-    if (!window.confirm("Delete this calendar feed?")) {
-      return;
-    }
-
-    setLoading(true);
-    setError("");
-
+    if (!window.confirm("Delete this calendar feed?")) return;
+    setLoading(true); setError("");
     try {
       await api(`/api/feeds/${feedId}`, { method: "DELETE" });
-      setFeeds((current) => current.filter((feed) => feed.id !== feedId));
-
-      if (editingId === feedId) {
-        setEditingId(null);
-        setForm(emptyForm);
-        setProperties([]);
-      }
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Failed to delete feed.");
+      setFeeds((c) => c.filter((f) => f.id !== feedId));
+      if (editingId === feedId) { setEditingId(null); setForm(emptyForm); setProperties([]); }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to delete feed.");
     } finally {
       setLoading(false);
     }
@@ -336,672 +222,316 @@ export default function Home() {
     try {
       await navigator.clipboard.writeText(url);
       setNotice("Calendar URL copied.");
-      return;
     } catch {
-      const textarea = document.createElement("textarea");
-      textarea.value = url;
-      textarea.setAttribute("readonly", "true");
-      textarea.style.position = "fixed";
-      textarea.style.left = "-9999px";
-      document.body.appendChild(textarea);
-      textarea.select();
-
+      const ta = document.createElement("textarea");
+      ta.value = url; ta.setAttribute("readonly", "true"); ta.style.position = "fixed"; ta.style.left = "-9999px";
+      document.body.appendChild(ta); ta.select();
       const copied = document.execCommand("copy");
-      document.body.removeChild(textarea);
-
-      if (copied) {
-        setNotice("Calendar URL copied.");
-      } else {
-        setError("Browser denied clipboard access. Select the Calendar URL field and copy it manually.");
-      }
+      document.body.removeChild(ta);
+      if (copied) setNotice("Calendar URL copied.");
+      else setError("Browser denied clipboard access. Copy the URL manually.");
     }
   }
 
-  function addRefreshLog(log: Omit<RefreshLog, "id" | "createdAt">) {
-    setRefreshLogs((current) => [
-      {
-        ...log,
-        id: `${log.feedId}-${Date.now()}`,
-        createdAt: new Date().toISOString()
-      },
-      ...current
-    ].slice(0, 12));
-  }
-
-  function showRefreshNotification(feed: CalendarFeed | undefined, message: string) {
-    const title = feed ? `${feed.name} refreshed` : "Calendar feed refreshed";
-    addRefreshLog({
-      feedId: feed?.id ?? "unknown",
-      feedName: feed?.name ?? "Calendar feed",
-      message,
-      tone: "info"
-    });
-
-    if ("Notification" in window && Notification.permission === "granted") {
-      new Notification(title, {
-        body: message,
-        tag: feed?.id ?? "calendar-feed-refresh"
-      });
-      return;
-    }
-
-    setNotice(message);
-  }
-
-  async function enableAutoNotify(feedId: string) {
-    if (!("Notification" in window)) {
-      setAutoNotifyIds((current) =>
-        current.includes(feedId) ? current : [...current, feedId]
-      );
-      setNotice("Auto refresh enabled. This browser does not support desktop notifications, so updates will appear in this page.");
-      return;
-    }
-
-    if (Notification.permission === "default") {
-      const permission = await Notification.requestPermission();
-
-      if (permission !== "granted") {
-        setAutoNotifyIds((current) =>
-          current.includes(feedId) ? current : [...current, feedId]
-        );
-        setNotice("Auto refresh enabled. Desktop notifications were not granted, so updates will appear in this page.");
-        return;
-      }
-    }
-
-    if (Notification.permission === "denied") {
-      setAutoNotifyIds((current) =>
-        current.includes(feedId) ? current : [...current, feedId]
-      );
-      setNotice("Auto refresh enabled. Browser notifications are blocked, so updates will appear in this page.");
-      return;
-    }
-
-    setAutoNotifyIds((current) =>
-      current.includes(feedId) ? current : [...current, feedId]
-    );
-    setNotice("Auto refresh notifications enabled while this dashboard is open.");
-  }
-
-  function disableAutoNotify(feedId: string) {
-    setAutoNotifyIds((current) => current.filter((id) => id !== feedId));
-    setNotice("Auto refresh notifications disabled.");
-  }
-
-  async function refreshFeed(feedId: string, options?: { notify?: boolean }) {
-    setRefreshingId(feedId);
-    setError("");
-
-    if (!options?.notify) {
-      setNotice("");
-    }
-
-    try {
-      const payload = await api<{
-        feed: CalendarFeed;
-        eventCount: number;
-        message: string;
-      }>(`/api/feeds/${feedId}/refresh`, { method: "POST" });
-
-      if (payload.feed) {
-        setFeeds((current) =>
-          current.map((feed) => (feed.id === feedId ? payload.feed : feed))
-        );
-      }
-
-      lastEventCounts.current[feedId] = payload.eventCount;
-
-      if (options?.notify) {
-        const feed = payload.feed ?? feeds.find((item) => item.id === feedId);
-        showRefreshNotification(feed, payload.message);
-      } else {
-        const feed = payload.feed ?? feeds.find((item) => item.id === feedId);
-        addRefreshLog({
-          feedId,
-          feedName: feed?.name ?? "Calendar feed",
-          message: payload.message,
-          tone: "success"
-        });
-        setNotice(payload.message);
-      }
-    } catch (requestError) {
-      const message =
-        requestError instanceof Error ? requestError.message : "Failed to refresh feed.";
-
-      if (options?.notify) {
-        showRefreshNotification(feeds.find((feed) => feed.id === feedId), message);
-      } else {
-        const feed = feeds.find((item) => item.id === feedId);
-        addRefreshLog({
-          feedId,
-          feedName: feed?.name ?? "Calendar feed",
-          message,
-          tone: "error"
-        });
-        setError(message);
-      }
-
-      await loadInitialData();
-    } finally {
-      setRefreshingId(null);
-    }
-  }
-
-  const dateProperties = properties.filter((property) => property.type === "date");
-  const titleProperties = properties.filter((property) => property.type === "title");
-  const optionalProperties = properties.filter((property) => property.type !== "date");
+  const dateProperties = properties.filter((p) => p.type === "date");
+  const titleProperties = properties.filter((p) => p.type === "title");
+  const optionalProperties = properties.filter((p) => p.type !== "date");
 
   return (
-    <main className="min-h-screen bg-[#f6f8fb] px-5 py-6 text-slate-900">
-      <div className="mx-auto flex max-w-7xl gap-6">
-        <aside className="hidden w-56 shrink-0 lg:block">
-          <div className="sticky top-6 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="text-sm font-semibold text-slate-950">Notion Calendar Feed</div>
-            <nav className="mt-5 space-y-1 text-sm">
-              <a className="block rounded-md bg-blue-50 px-3 py-2 font-medium text-blue-700" href="#settings">
-                Calendar Settings
-              </a>
-              <a className="block rounded-md px-3 py-2 text-slate-600 hover:bg-slate-50" href="#calendars">
-                My Calendars
-              </a>
-            </nav>
-          </div>
-        </aside>
+    <>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Manrope:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap');
+        *, *::before, *::after { box-sizing: border-box; }
+        body { margin: 0; background: #f4f2ee; }
+      `}</style>
 
-        <div className="min-w-0 flex-1 space-y-5">
-          <header className="flex flex-col gap-3 border-b border-slate-200 pb-5 md:flex-row md:items-end md:justify-between">
-            <div>
-              <p className="text-sm font-medium text-blue-700">Notion Cafe x Calendar</p>
-              <h1 className="mt-1 text-3xl font-semibold tracking-normal text-slate-950">
-                Calendar Feed Settings
+      <main style={{ background: "#f4f2ee", minHeight: "100vh", fontFamily: "Manrope, sans-serif", color: "#1a1a1a" }}>
+        {/* Nav */}
+        <nav style={{ maxWidth: 1280, margin: "0 auto", padding: "20px 36px", display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #d8d5cd" }}>
+          <div style={{ fontFamily: "'Instrument Serif', serif", fontSize: 22, fontStyle: "italic" }}>notion · cal</div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <a href="#settings" style={{ padding: "8px 18px", borderRadius: 999, border: "1px solid #d8d5cd", background: "#fff", fontSize: 13, fontWeight: 500, textDecoration: "none", color: "#1a1a1a" }}>Settings</a>
+            <a href="#calendars" style={{ padding: "8px 18px", borderRadius: 999, border: "1px solid #d8d5cd", background: "#fff", fontSize: 13, fontWeight: 500, textDecoration: "none", color: "#1a1a1a" }}>My Calendars</a>
+          </div>
+        </nav>
+
+        <div style={{ maxWidth: 1280, margin: "0 auto", padding: "48px 36px 80px" }}>
+
+          {/* Hero header */}
+          <header style={{ marginBottom: 48 }}>
+            <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, letterSpacing: "0.12em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 12 }}>Notion × Calendar</div>
+            <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 24, flexWrap: "wrap" }}>
+              <h1 style={{ fontFamily: "'Instrument Serif', serif", fontSize: "clamp(48px, 8vw, 96px)", lineHeight: 0.9, letterSpacing: "-0.02em", margin: 0, fontWeight: 400 }}>
+                calendar.<br />feed.
               </h1>
-              <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600">
-                Choose a Notion database, map event fields, add filters, then subscribe to the generated iCal URL in Google Calendar or Apple Calendar.
-              </p>
+              <button
+                onClick={() => { setEditingId(null); setForm(emptyForm); setProperties([]); setNotice(""); setError(""); }}
+                disabled={loading}
+                style={{ display: "inline-flex", alignItems: "center", gap: 10, background: "#fff", border: "1px solid #d8d5cd", borderRadius: 999, padding: "10px 10px 10px 22px", fontSize: 13, fontWeight: 500, cursor: "pointer", fontFamily: "Manrope, sans-serif" }}
+              >
+                New Calendar Feed
+                <span style={{ width: 32, height: 32, background: "#1a1a1a", color: "#f4f2ee", borderRadius: "50%", display: "grid", placeItems: "center", fontSize: 18, lineHeight: 1 }}>+</span>
+              </button>
             </div>
-            <button
-              className="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-blue-300"
-              disabled={loading}
-              onClick={() => {
-                setEditingId(null);
-                setForm(emptyForm);
-                setProperties([]);
-                setNotice("");
-                setError("");
-              }}
-              type="button"
-            >
-              New Calendar Feed
-            </button>
+            <p style={{ marginTop: 20, maxWidth: 560, fontSize: 14, color: "#4a4a48", lineHeight: 1.6 }}>
+              Choose a Notion database, map event fields, add filters, then subscribe to the generated iCal URL in Google Calendar or Apple Calendar.
+            </p>
           </header>
 
-          {error ? (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-              {error}
-            </div>
-          ) : null}
-          {notice ? (
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
-              {notice}
-            </div>
-          ) : null}
+          {/* Alerts */}
+          {error && (
+            <div style={{ marginBottom: 20, padding: "14px 18px", borderRadius: 14, border: "1px solid #f5c2c2", background: "#fff5f5", fontSize: 13, color: "#c0392b" }}>{error}</div>
+          )}
+          {notice && (
+            <div style={{ marginBottom: 20, padding: "14px 18px", borderRadius: 14, border: "1px solid #b7e4c7", background: "#f0faf4", fontSize: 13, color: "#1a7a40" }}>{notice}</div>
+          )}
 
-          {refreshLogs.length ? (
-            <section className="rounded-lg border border-slate-200 bg-white shadow-sm">
-              <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-                <h2 className="text-base font-semibold text-slate-950">Refresh Activity</h2>
-                <button
-                  className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-                  onClick={() => setRefreshLogs([])}
-                  type="button"
-                >
-                  Clear
-                </button>
-              </div>
-              <div className="divide-y divide-slate-100">
-                {refreshLogs.map((log) => (
-                  <div className="grid gap-1 px-5 py-3 text-sm md:grid-cols-[180px_1fr_auto]" key={log.id}>
-                    <div className="font-medium text-slate-900">{log.feedName}</div>
-                    <div
-                      className={
-                        log.tone === "error"
-                          ? "text-red-700"
-                          : log.tone === "success"
-                            ? "text-emerald-700"
-                            : "text-slate-600"
-                      }
-                    >
-                      {log.message}
-                    </div>
-                    <div className="text-xs text-slate-500">
-                      {new Date(log.createdAt).toLocaleString()}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          ) : null}
-
-          <section id="settings" className="rounded-lg border border-slate-200 bg-white shadow-sm">
-            <div className="border-b border-slate-200 px-5 py-4">
-              <h2 className="text-base font-semibold text-slate-950">
-                {editingId ? "Edit Calendar Feed" : "General Settings"}
+          {/* Settings card */}
+          <section id="settings" style={{ background: "#fff", borderRadius: 28, border: "1px solid #e5e2dc", padding: "36px 40px", marginBottom: 24 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 16, marginBottom: 32 }}>
+              <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, letterSpacing: "0.12em", textTransform: "uppercase", color: "#8a8a86" }}>01</div>
+              <div style={{ flex: 1, height: 1, background: "#e5e2dc" }} />
+              <h2 style={{ margin: 0, fontFamily: "'Instrument Serif', serif", fontSize: 28, fontWeight: 400 }}>
+                {editingId ? "Edit Feed" : "General Settings"}
               </h2>
             </div>
 
-            <div className="grid gap-6 p-5">
-              <div className="grid gap-4 md:grid-cols-3">
-                <label className="grid gap-2 text-sm">
-                  <span className="font-medium text-slate-700">Notion Database</span>
-                  <select
-                    className="h-10 rounded-md border border-slate-300 bg-white px-3 text-slate-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                    value={form.databaseId}
-                    onChange={(event) => handleDatabaseChange(event.target.value)}
-                  >
-                    <option value="">{loading ? "Loading..." : "Select database"}</option>
-                    {databases.map((database) => (
-                      <option key={database.id} value={database.id}>
-                        {database.title}
-                      </option>
-                    ))}
+            <div style={{ display: "grid", gap: 24 }}>
+              {/* Row 1 */}
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 16 }}>
+                <div>
+                  <label style={{ display: "block", fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 8 }}>Notion Database</label>
+                  <select className="notion-input" value={form.databaseId} onChange={(e) => handleDatabaseChange(e.target.value)}
+                    style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontFamily: "Manrope, sans-serif", fontSize: 15, color: "#1a1a1a", outline: "none" }}>
+                    <option value="">Select database</option>
+                    {databases.map((db) => <option key={db.id} value={db.id}>{db.title}</option>)}
                   </select>
-                </label>
-
-                <label className="grid gap-2 text-sm">
-                  <span className="font-medium text-slate-700">Calendar Name</span>
-                  <input
-                    className="h-10 rounded-md border border-slate-300 px-3 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                    placeholder="Toast"
-                    value={form.name}
-                    onChange={(event) => updateForm("name", event.target.value)}
-                  />
-                </label>
-
-                <label className="grid gap-2 text-sm">
-                  <span className="font-medium text-slate-700">Refresh Rate</span>
-                  <select
-                    className="h-10 rounded-md border border-slate-300 bg-white px-3 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                    value={form.refreshRate}
-                    onChange={(event) => updateForm("refreshRate", Number(event.target.value))}
-                  >
-                    {refreshRates.map((rate) => (
-                      <option key={rate.value} value={rate.value}>
-                        {rate.label}
-                      </option>
-                    ))}
+                </div>
+                <div>
+                  <label style={{ display: "block", fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 8 }}>Calendar Name</label>
+                  <input value={form.name} onChange={(e) => updateForm("name", e.target.value)} placeholder="Toast"
+                    style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontFamily: "Manrope, sans-serif", fontSize: 15, color: "#1a1a1a", outline: "none" }} />
+                </div>
+                <div>
+                  <label style={{ display: "block", fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 8 }}>Refresh Rate</label>
+                  <select value={form.refreshRate} onChange={(e) => updateForm("refreshRate", Number(e.target.value))}
+                    style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontFamily: "Manrope, sans-serif", fontSize: 15, color: "#1a1a1a", outline: "none" }}>
+                    {refreshRates.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
                   </select>
-                </label>
+                </div>
               </div>
 
-              <div className="border-t border-slate-200 pt-5">
-                <h3 className="text-sm font-semibold text-slate-950">Property Settings</h3>
-                <div className="mt-4 grid gap-4 md:grid-cols-2">
-                  <label className="grid gap-2 text-sm">
-                    <span className="font-medium text-slate-700">Date property *</span>
-                    <select
-                      className="h-10 rounded-md border border-slate-300 bg-white px-3 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                      disabled={!properties.length || propertiesLoading}
-                      value={form.dateProperty}
-                      onChange={(event) => updateForm("dateProperty", event.target.value)}
-                    >
+              {/* Divider */}
+              <div style={{ height: 1, background: "#e5e2dc" }} />
+
+              {/* Row 2 - Property Settings */}
+              <div>
+                <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 16 }}>Property Settings</div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 16 }}>
+                  <div>
+                    <label style={{ display: "block", fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 8 }}>Date property *</label>
+                    <select value={form.dateProperty} onChange={(e) => updateForm("dateProperty", e.target.value)} disabled={propertiesLoading}
+                      style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontFamily: "Manrope, sans-serif", fontSize: 15, color: "#1a1a1a", outline: "none" }}>
                       <option value="">Select date field</option>
-                      {dateProperties.map((property) => (
-                        <option key={property.name} value={property.name}>
-                          {property.name}
-                        </option>
-                      ))}
+                      {dateProperties.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
                     </select>
-                  </label>
-
-                  <label className="grid gap-2 text-sm">
-                    <span className="font-medium text-slate-700">Title property *</span>
-                    <select
-                      className="h-10 rounded-md border border-slate-300 bg-white px-3 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                      disabled={!properties.length || propertiesLoading}
-                      value={form.titleProperty}
-                      onChange={(event) => updateForm("titleProperty", event.target.value)}
-                    >
+                  </div>
+                  <div>
+                    <label style={{ display: "block", fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 8 }}>Title property *</label>
+                    <select value={form.titleProperty} onChange={(e) => updateForm("titleProperty", e.target.value)} disabled={propertiesLoading}
+                      style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontFamily: "Manrope, sans-serif", fontSize: 15, color: "#1a1a1a", outline: "none" }}>
                       <option value="">Select title field</option>
-                      {titleProperties.map((property) => (
-                        <option key={property.name} value={property.name}>
-                          {property.name}
-                        </option>
-                      ))}
+                      {titleProperties.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
                     </select>
-                  </label>
-
-                  <label className="grid gap-2 text-sm">
-                    <span className="font-medium text-slate-700">Location property</span>
-                    <select
-                      className="h-10 rounded-md border border-slate-300 bg-white px-3 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                      disabled={!properties.length || propertiesLoading}
-                      value={form.locationProperty}
-                      onChange={(event) => updateForm("locationProperty", event.target.value)}
-                    >
+                  </div>
+                  <div>
+                    <label style={{ display: "block", fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 8 }}>Location property</label>
+                    <select value={form.locationProperty ?? ""} onChange={(e) => updateForm("locationProperty", e.target.value)} disabled={propertiesLoading}
+                      style={{ width: "100%", borderRadius: 12, border: "1px solid #d8d5cd", background: "#f4f2ee", padding: "12px 16px", fontFamily: "Manrope, sans-serif", fontSize: 15, color: "#1a1a1a", outline: "none" }}>
                       <option value="">None</option>
-                      {optionalProperties.map((property) => (
-                        <option key={property.name} value={property.name}>
-                          {property.name} ({property.type})
-                        </option>
-                      ))}
+                      {optionalProperties.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
                     </select>
-                  </label>
-
-                  <div className="grid gap-2 text-sm">
-                    <span className="font-medium text-slate-700">Description properties</span>
-                    <div className="max-h-36 overflow-auto rounded-md border border-slate-300 bg-white p-2">
-                      {optionalProperties.length ? (
-                        optionalProperties.map((property) => (
-                          <label
-                            className="flex items-center gap-2 rounded px-2 py-1.5 text-slate-700 hover:bg-slate-50"
-                            key={property.name}
-                          >
-                            <input
-                              checked={form.descriptionProperties.includes(property.name)}
-                              onChange={(event) => {
-                                updateForm(
-                                  "descriptionProperties",
-                                  event.target.checked
-                                    ? [...form.descriptionProperties, property.name]
-                                    : form.descriptionProperties.filter((name) => name !== property.name)
-                                );
-                              }}
-                              type="checkbox"
-                            />
-                            <span>{property.name}</span>
-                            <span className="text-xs text-slate-400">{property.type}</span>
+                  </div>
+                  <div>
+                    <label style={{ display: "block", fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86", marginBottom: 8 }}>Description properties</label>
+                    {form.databaseId ? (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                        {optionalProperties.map((p) => (
+                          <label key={p.name} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                            <input type="checkbox" checked={form.descriptionProperties.includes(p.name)}
+                              onChange={(e) => updateForm("descriptionProperties", e.target.checked ? [...form.descriptionProperties, p.name] : form.descriptionProperties.filter((n) => n !== p.name))} />
+                            {p.name}
                           </label>
-                        ))
-                      ) : (
-                        <div className="px-2 py-3 text-slate-500">
-                          {propertiesLoading ? "Loading properties..." : "Select a database first."}
-                        </div>
-                      )}
-                    </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 13, color: "#8a8a86", padding: "12px 0" }}>Select a database first.</div>
+                    )}
                   </div>
                 </div>
               </div>
 
-              <div className="border-t border-slate-200 pt-5">
-                <div className="flex items-center justify-between gap-3">
-                  <h3 className="text-sm font-semibold text-slate-950">Filter Settings</h3>
-                  <button
-                    className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:text-slate-400"
-                    disabled={!properties.length}
-                    onClick={addFilter}
-                    type="button"
-                  >
-                    Add additional filter
-                  </button>
+              {/* Divider */}
+              <div style={{ height: 1, background: "#e5e2dc" }} />
+
+              {/* Filter Settings */}
+              <div>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
+                  <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#8a8a86" }}>Filter Settings</div>
+                  {properties.length > 0 && (
+                    <button onClick={addFilter} style={{ padding: "6px 16px", borderRadius: 999, border: "1px solid #d8d5cd", background: "#fff", fontSize: 12, fontWeight: 500, cursor: "pointer", fontFamily: "Manrope, sans-serif" }}>
+                      + Add filter
+                    </button>
+                  )}
                 </div>
-
-                <div className="mt-4 space-y-3">
-                  {form.filters.length ? (
-                    form.filters.map((filter, index) => {
+                {form.filters.length > 0 ? (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    {form.filters.map((filter, index) => {
                       const property = propertyByName.get(filter.property);
-                      const operators = operatorsByType[property?.type ?? "rich_text"];
+                      const operators = operatorsByType[property?.type ?? "rich_text"] ?? [];
                       const needsValue = filter.operator !== "is_empty" && filter.operator !== "is_not_empty";
-
                       return (
-                        <div
-                          className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 md:grid-cols-[64px_1fr_1fr_1fr_auto]"
-                          key={`${filter.property}-${index}`}
-                        >
-                          <div className="flex items-center text-sm font-medium text-slate-600">Where</div>
-                          <select
-                            className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                            value={filter.property}
-                            onChange={(event) => updateFilter(index, { property: event.target.value })}
-                          >
-                            {properties.map((item) => (
-                              <option key={item.name} value={item.name}>
-                                {item.name}
-                              </option>
-                            ))}
+                        <div key={index} style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", padding: "14px 16px", borderRadius: 14, background: "#f4f2ee", border: "1px solid #e5e2dc" }}>
+                          <select value={filter.property} onChange={(e) => updateFilter(index, { property: e.target.value })}
+                            style={{ borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "8px 12px", fontSize: 13, outline: "none" }}>
+                            {properties.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
                           </select>
-                          <select
-                            className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                            value={filter.operator}
-                            onChange={(event) =>
-                              updateFilter(index, { operator: event.target.value as FilterOperator })
-                            }
-                          >
-                            {operators.map((operator) => (
-                              <option key={operator} value={operator}>
-                                {labelize(operator)}
-                              </option>
-                            ))}
+                          <select value={filter.operator} onChange={(e) => updateFilter(index, { operator: e.target.value as FilterOperator })}
+                            style={{ borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "8px 12px", fontSize: 13, outline: "none" }}>
+                            {operators.map((op) => <option key={op} value={op}>{labelize(op)}</option>)}
                           </select>
-                          {needsValue ? (
+                          {needsValue && (
                             property?.type === "checkbox" ? (
-                              <select
-                                className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                                value={String(filter.value)}
-                                onChange={(event) =>
-                                  updateFilter(index, { value: event.target.value === "true" })
-                                }
-                              >
+                              <select value={String(filter.value)} onChange={(e) => updateFilter(index, { value: e.target.value === "true" })}
+                                style={{ borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "8px 12px", fontSize: 13, outline: "none" }}>
                                 <option value="true">true</option>
                                 <option value="false">false</option>
                               </select>
                             ) : property?.type === "date" ? (
-                              <input
-                                className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                                type="date"
-                                value={String(filter.value)}
-                                onChange={(event) => updateFilter(index, { value: event.target.value })}
-                              />
+                              <input type="date" value={String(filter.value)} onChange={(e) => updateFilter(index, { value: e.target.value })}
+                                style={{ borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "8px 12px", fontSize: 13, outline: "none" }} />
                             ) : property?.options?.length ? (
-                              <select
-                                className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                                value={String(filter.value)}
-                                onChange={(event) => updateFilter(index, { value: event.target.value })}
-                              >
+                              <select value={String(filter.value)} onChange={(e) => updateFilter(index, { value: e.target.value })}
+                                style={{ borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "8px 12px", fontSize: 13, outline: "none" }}>
                                 <option value="">Select value</option>
-                                {property.options.map((option) => (
-                                  <option key={option} value={option}>
-                                    {option}
-                                  </option>
-                                ))}
+                                {property.options.map((opt) => <option key={opt} value={opt}>{opt}</option>)}
                               </select>
                             ) : (
-                              <input
-                                className="h-10 rounded-md border border-slate-300 bg-white px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                                placeholder="Toast"
-                                value={String(filter.value)}
-                                onChange={(event) => updateFilter(index, { value: event.target.value })}
-                              />
+                              <input placeholder="Value" value={String(filter.value)} onChange={(e) => updateFilter(index, { value: e.target.value })}
+                                style={{ borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "8px 12px", fontSize: 13, outline: "none" }} />
                             )
-                          ) : (
-                            <div className="h-10 rounded-md border border-dashed border-slate-300 bg-white px-3 py-2 text-sm text-slate-400">
-                              No value
-                            </div>
                           )}
-                          <button
-                            className="rounded-md border border-red-200 px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50"
-                            onClick={() => removeFilter(index)}
-                            type="button"
-                          >
-                            Delete
+                          <button onClick={() => removeFilter(index)}
+                            style={{ padding: "8px 14px", borderRadius: 10, border: "1px solid #f5c2c2", background: "#fff5f5", fontSize: 12, color: "#c0392b", cursor: "pointer", fontFamily: "Manrope, sans-serif" }}>
+                            Remove
                           </button>
                         </div>
                       );
-                    })
-                  ) : (
-                    <div className="rounded-lg border border-dashed border-slate-300 px-4 py-6 text-sm text-slate-500">
-                      No filters. Use this for all events, or add filters like person contains Toast, category equals all hands, or status does not equal canceled.
-                    </div>
-                  )}
-                </div>
+                    })}
+                  </div>
+                ) : (
+                  <div style={{ padding: "20px 0", fontSize: 13, color: "#8a8a86", borderTop: "1px dashed #d8d5cd" }}>
+                    No filters. Use this for all events, or add filters like person contains Toast, category equals all hands, or status does not equal canceled.
+                  </div>
+                )}
               </div>
 
-              <div className="flex flex-col gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:items-center sm:justify-between">
-                <label className="flex items-center gap-2 text-sm text-slate-600">
-                  <input
-                    checked={Boolean(form.disabled)}
-                    onChange={(event) => updateForm("disabled", event.target.checked)}
-                    type="checkbox"
-                  />
+              {/* Divider */}
+              <div style={{ height: 1, background: "#e5e2dc" }} />
+
+              {/* Footer actions */}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer", color: "#4a4a48" }}>
+                  <input type="checkbox" checked={Boolean(form.disabled)} onChange={(e) => updateForm("disabled", e.target.checked)} />
                   Disable this feed
                 </label>
-                <div className="flex gap-3">
-                  {editingId ? (
-                    <button
-                      className="rounded-md border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-                      onClick={() => {
-                        setEditingId(null);
-                        setForm(emptyForm);
-                        setProperties([]);
-                      }}
-                      type="button"
-                    >
+                <div style={{ display: "flex", gap: 10 }}>
+                  {editingId && (
+                    <button onClick={() => { setEditingId(null); setForm(emptyForm); setProperties([]); }}
+                      style={{ padding: "12px 24px", borderRadius: 999, border: "1px solid #d8d5cd", background: "#fff", fontSize: 13, fontWeight: 500, cursor: "pointer", fontFamily: "Manrope, sans-serif" }}>
                       Cancel
                     </button>
-                  ) : null}
-                  <button
-                    className="rounded-md bg-blue-600 px-5 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-blue-300"
-                    disabled={loading || propertiesLoading}
-                    onClick={saveFeed}
-                    type="button"
-                  >
-                    Save
+                  )}
+                  <button onClick={saveFeed} disabled={loading || propertiesLoading}
+                    style={{ display: "inline-flex", alignItems: "center", gap: 10, background: "#fff", border: "1px solid #d8d5cd", borderRadius: 999, padding: "10px 10px 10px 22px", fontSize: 13, fontWeight: 500, cursor: loading ? "not-allowed" : "pointer", fontFamily: "Manrope, sans-serif", opacity: loading ? 0.5 : 1 }}>
+                    {loading ? "Saving…" : "Save"}
+                    <span style={{ width: 32, height: 32, background: "#1a1a1a", color: "#f4f2ee", borderRadius: "50%", display: "grid", placeItems: "center", fontSize: 16 }}>→</span>
                   </button>
                 </div>
               </div>
             </div>
           </section>
 
-          <section id="calendars" className="rounded-lg border border-slate-200 bg-white shadow-sm">
-            <div className="border-b border-slate-200 px-5 py-4">
-              <h2 className="text-base font-semibold text-slate-950">My Calendars</h2>
+          {/* My Calendars */}
+          <section id="calendars" style={{ background: "#fff", borderRadius: 28, border: "1px solid #e5e2dc", padding: "36px 40px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 16, marginBottom: 32 }}>
+              <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, letterSpacing: "0.12em", textTransform: "uppercase", color: "#8a8a86" }}>02</div>
+              <div style={{ flex: 1, height: 1, background: "#e5e2dc" }} />
+              <h2 style={{ margin: 0, fontFamily: "'Instrument Serif', serif", fontSize: 28, fontWeight: 400 }}>My Calendars</h2>
             </div>
-            <div className="overflow-x-auto">
-              <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
-                <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-                  <tr>
-                    <th className="px-5 py-3 font-semibold">Name</th>
-                    <th className="px-5 py-3 font-semibold">State</th>
-                    <th className="px-5 py-3 font-semibold">Notion Database</th>
-                    <th className="px-5 py-3 font-semibold">Calendar URL</th>
-                    <th className="px-5 py-3 font-semibold">Last Updated</th>
-                    <th className="px-5 py-3 font-semibold">Refresh</th>
-                    <th className="px-5 py-3 font-semibold">Notify</th>
-                    <th className="px-5 py-3 font-semibold">Edit</th>
-                    <th className="px-5 py-3 font-semibold">Delete</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {feeds.length ? (
-                    feeds.map((feed) => {
-                      const database = databases.find((item) => item.id === feed.databaseId);
 
-                      return (
-                        <tr key={feed.id} className="align-middle">
-                          <td className="px-5 py-4 font-medium text-slate-950">{feed.name}</td>
-                          <td className="px-5 py-4">
-                            <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ${stateClass(feed.state)}`}>
-                              {feed.state === "available" ? "Available" : feed.state === "disabled" ? "Disabled" : "Error"}
+            {feeds.length > 0 ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                {feeds.map((feed) => {
+                  const database = databases.find((db) => db.id === feed.databaseId);
+                  return (
+                    <div key={feed.id} style={{ borderRadius: 18, border: "1px solid #e5e2dc", background: "#f4f2ee", padding: "24px 28px" }}>
+                      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+                        <div>
+                          <div style={{ fontFamily: "'Instrument Serif', serif", fontSize: 22, fontWeight: 400, marginBottom: 4 }}>{feed.name}</div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: "'JetBrains Mono', monospace", fontSize: 11, letterSpacing: "0.08em", textTransform: "uppercase", color: "#4a4a48" }}>
+                              <span style={{ width: 6, height: 6, borderRadius: "50%", background: stateDot(feed.state) === "bg-emerald-500" ? "#22c55e" : stateDot(feed.state) === "bg-red-500" ? "#ef4444" : "#94a3b8", display: "inline-block" }} />
+                              {stateLabel(feed.state)}
                             </span>
-                            {feed.errorMessage ? (
-                              <div className="mt-1 max-w-48 text-xs text-red-600">{feed.errorMessage}</div>
-                            ) : null}
-                          </td>
-                          <td className="px-5 py-4 text-slate-600">
-                            {database?.title ?? feed.databaseId}
-                          </td>
-                          <td className="px-5 py-4">
-                            <div className="min-w-80">
-                              <div className="flex items-center gap-2">
-                                <input
-                                  className="h-9 min-w-0 flex-1 rounded-md border border-slate-300 bg-slate-50 px-3 text-xs text-slate-600"
-                                  readOnly
-                                  value={feed.calendarUrl}
-                                />
-                                <button
-                                  className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                                  onClick={() => copyUrl(feed.calendarUrl)}
-                                  type="button"
-                                >
-                                  Copy
-                                </button>
-                              </div>
-                              {isLocalUrl(feed.calendarUrl) ? (
-                                <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
-                                  Google / Apple Calendar cannot fetch localhost URLs. Deploy this app or use a public tunnel, then set NEXT_PUBLIC_BASE_URL to that public HTTPS URL.
-                                </div>
-                              ) : null}
-                            </div>
-                          </td>
-                          <td className="px-5 py-4 text-slate-600">
-                            {feed.lastUpdated ? new Date(feed.lastUpdated).toLocaleString() : "Never"}
-                          </td>
-                          <td className="px-5 py-4">
-                            <button
-                              className="rounded-md border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:text-blue-300"
-                              disabled={refreshingId === feed.id || feed.disabled}
-                              onClick={() => refreshFeed(feed.id)}
-                              type="button"
-                            >
-                              {refreshingId === feed.id ? "Refreshing..." : "Refresh"}
-                            </button>
-                          </td>
-                          <td className="px-5 py-4">
-                            <button
-                              className={`rounded-md border px-3 py-2 text-xs font-semibold disabled:cursor-not-allowed ${
-                                autoNotifyIds.includes(feed.id)
-                                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                                  : "border-slate-300 text-slate-700 hover:bg-slate-50"
-                              }`}
-                              disabled={feed.disabled}
-                              onClick={() =>
-                                autoNotifyIds.includes(feed.id)
-                                  ? disableAutoNotify(feed.id)
-                                  : enableAutoNotify(feed.id)
-                              }
-                              type="button"
-                            >
-                              {autoNotifyIds.includes(feed.id) ? "Notify On" : "Notify Off"}
-                            </button>
-                            {autoNotifyIds.includes(feed.id) ? (
-                              <div className="mt-1 text-xs text-slate-500">
-                                Every {refreshRates.find((rate) => rate.value === feed.refreshRate)?.label ?? `${feed.refreshRate}s`}
-                              </div>
-                            ) : null}
-                          </td>
-                          <td className="px-5 py-4">
-                            <button
-                              className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                              onClick={() => editFeed(feed)}
-                              type="button"
-                            >
-                              Edit
-                            </button>
-                          </td>
-                          <td className="px-5 py-4">
-                            <button
-                              className="rounded-md border border-red-200 px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50"
-                              onClick={() => deleteFeed(feed.id)}
-                              type="button"
-                            >
-                              Delete calendar
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  ) : (
-                    <tr>
-                      <td className="px-5 py-10 text-center text-slate-500" colSpan={9}>
-                        No calendar feeds yet.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+                            <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: "#8a8a86" }}>{database?.title ?? feed.databaseId}</span>
+                            {feed.lastUpdated && (
+                              <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: "#8a8a86" }}>{new Date(feed.lastUpdated).toLocaleString()}</span>
+                            )}
+                          </div>
+                          {feed.errorMessage && (
+                            <div style={{ marginTop: 6, fontSize: 12, color: "#c0392b" }}>{feed.errorMessage}</div>
+                          )}
+                        </div>
+                        <div style={{ display: "flex", gap: 8 }}>
+                          <button onClick={() => editFeed(feed)}
+                            style={{ padding: "8px 18px", borderRadius: 999, border: "1px solid #d8d5cd", background: "#fff", fontSize: 12, fontWeight: 500, cursor: "pointer", fontFamily: "Manrope, sans-serif" }}>
+                            Edit
+                          </button>
+                          <button onClick={() => deleteFeed(feed.id)}
+                            style={{ padding: "8px 18px", borderRadius: 999, border: "1px solid #f5c2c2", background: "#fff5f5", fontSize: 12, fontWeight: 500, color: "#c0392b", cursor: "pointer", fontFamily: "Manrope, sans-serif" }}>
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Calendar URL */}
+                      <div style={{ marginTop: 16, display: "flex", gap: 8, alignItems: "center" }}>
+                        <input readOnly value={feed.calendarUrl}
+                          style={{ flex: 1, borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", padding: "10px 14px", fontSize: 12, fontFamily: "'JetBrains Mono', monospace", color: "#4a4a48", outline: "none", minWidth: 0 }} />
+                        <button onClick={() => copyUrl(feed.calendarUrl)}
+                          style={{ padding: "10px 18px", borderRadius: 10, border: "1px solid #d8d5cd", background: "#fff", fontSize: 12, fontWeight: 500, cursor: "pointer", fontFamily: "Manrope, sans-serif", whiteSpace: "nowrap" }}>
+                          Copy
+                        </button>
+                      </div>
+                      {isLocalUrl(feed.calendarUrl) && (
+                        <div style={{ marginTop: 10, padding: "10px 14px", borderRadius: 10, border: "1px solid #fde68a", background: "#fffbeb", fontSize: 12, color: "#92400e" }}>
+                          Google / Apple Calendar cannot fetch localhost URLs. Deploy this app or use a public tunnel, then set NEXT_PUBLIC_BASE_URL.
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div style={{ padding: "48px 0", textAlign: "center" }}>
+                <div style={{ fontFamily: "'Instrument Serif', serif", fontSize: 28, color: "#b8b6b0", marginBottom: 8 }}>no calendars yet.</div>
+                <div style={{ fontSize: 13, color: "#8a8a86" }}>Create your first calendar feed above.</div>
+              </div>
+            )}
           </section>
         </div>
-      </div>
-    </main>
+      </main>
+    </>
   );
 }
