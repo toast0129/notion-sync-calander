@@ -8,54 +8,26 @@ export async function POST(
   _request: Request,
   context: { params: Promise<{ feedId: string }> }
 ) {
+  const { feedId } = await context.params;
   try {
-    const { feedId } = await context.params;
     const feed = await getFeed(feedId);
-
-    if (!feed) {
-      throw new AppError("Feed not found.", 404);
-    }
-
-    if (feed.disabled) {
-      const updatedFeed = await updateFeedStatus(feed.id, {
-        state: "disabled",
-        errorMessage: undefined
-      });
-
-      return Response.json({
-        feed: updatedFeed,
-        eventCount: 0,
-        message: "Feed is disabled."
-      });
-    }
+    if (!feed) throw new AppError("Feed not found.", 404);
+    if (feed.disabled) throw new AppError("Feed is disabled.", 400);
 
     await validateFeedSettings(feed);
-    const events = await getFeedEvents(feed);
-    const updatedFeed = await updateFeedStatus(feed.id, {
-      state: "available",
-      errorMessage: undefined,
-      lastUpdated: new Date().toISOString()
-    });
+    await getFeedEvents(feed);
 
-    return Response.json({
-      feed: updatedFeed,
-      eventCount: events.length,
-      message:
-        events.length === 0
-          ? "Feed refreshed. No events matched the current settings."
-          : `Feed refreshed. ${events.length} event${events.length === 1 ? "" : "s"} matched.`
-    });
+    const lastUpdated = new Date().toISOString();
+    await updateFeedStatus(feed.id, { state: "available", lastUpdated });
+
+    return Response.json({ ok: true, lastUpdated });
   } catch (error) {
-    const { feedId } = await context.params;
-    const feed = await getFeed(feedId);
-
-    if (feed) {
-      await updateFeedStatus(feed.id, {
+    try {
+      await updateFeedStatus(feedId, {
         state: "error",
         errorMessage: error instanceof Error ? error.message : "Refresh failed."
       });
-    }
-
+    } catch {}
     return toErrorResponse(error);
   }
 }
