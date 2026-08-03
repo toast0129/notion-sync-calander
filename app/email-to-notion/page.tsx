@@ -150,23 +150,23 @@ function buildGmailAppsScript(input: {
   webhookUrl: string;
   webhookSecret: string;
   searchQuery: string;
-  processedLabel: string;
   maxMessages: number;
 }) {
   return `const WEBHOOK_URL = '${escapeScriptString(input.webhookUrl)}';
 const WEBHOOK_SECRET = '${escapeScriptString(input.webhookSecret)}';
 const SEARCH_QUERY = '${escapeScriptString(input.searchQuery)}';
-const PROCESSED_LABEL = '${escapeScriptString(input.processedLabel)}';
 const MAX_MESSAGES = ${Number.isFinite(input.maxMessages) ? Math.max(1, Math.floor(input.maxMessages)) : 10};
+const LOOKBACK_HOURS = 24;
 
 function syncGmailToNotion() {
-  const processedLabel = getOrCreateLabel(PROCESSED_LABEL);
   const threads = GmailApp.search(SEARCH_QUERY, 0, Math.max(MAX_MESSAGES * 2, 10));
-  const sentThreadIds = {};
   const recentMessages = [];
+  const cutoffTime = Date.now() - LOOKBACK_HOURS * 60 * 60 * 1000;
 
   threads.forEach((thread) => {
     thread.getMessages().forEach((message) => {
+      if (message.getDate().getTime() < cutoffTime) return;
+      if (isMessageProcessed(message.getId())) return;
       recentMessages.push({ thread, message, date: message.getDate().getTime() });
     });
   });
@@ -186,12 +186,8 @@ function syncGmailToNotion() {
         attachments: item.message.getAttachments().map((attachment) => attachment.getName())
       });
 
-      sentThreadIds[item.thread.getId()] = item.thread;
+      markMessageProcessed(item.message.getId());
     });
-
-  Object.keys(sentThreadIds).forEach((threadId) => {
-    sentThreadIds[threadId].addLabel(processedLabel);
-  });
 }
 
 function postEmailToNotion(payload) {
@@ -216,8 +212,20 @@ function extractEmailAddresses(value) {
   return matches ? matches.join('\\n') : String(value);
 }
 
-function getOrCreateLabel(name) {
-  return GmailApp.getUserLabelByName(name) || GmailApp.createLabel(name);
+function isMessageProcessed(messageId) {
+  return PropertiesService.getScriptProperties().getProperty('processed_' + messageId) === '1';
+}
+
+function markMessageProcessed(messageId) {
+  PropertiesService.getScriptProperties().setProperty('processed_' + messageId, '1');
+}
+
+function clearProcessedMessages() {
+  const properties = PropertiesService.getScriptProperties();
+  const all = properties.getProperties();
+  Object.keys(all).forEach((key) => {
+    if (key.indexOf('processed_') === 0) properties.deleteProperty(key);
+  });
 }
 
 function installDailyTrigger() {
@@ -252,8 +260,7 @@ export default function EmailToNotionPage() {
   const [propertiesLoading, setPropertiesLoading] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const [gmailSearchQuery, setGmailSearchQuery] = useState("in:inbox newer_than:1d -label:notion-synced");
-  const [gmailProcessedLabel, setGmailProcessedLabel] = useState("notion-synced");
+  const [gmailSearchQuery, setGmailSearchQuery] = useState("in:inbox newer_than:1d");
   const [gmailMaxMessages, setGmailMaxMessages] = useState(10);
   const [webhookSecretForScript, setWebhookSecretForScript] = useState("");
 
@@ -279,10 +286,9 @@ export default function EmailToNotionPage() {
       webhookUrl,
       webhookSecret: webhookSecretForScript,
       searchQuery: gmailSearchQuery,
-      processedLabel: gmailProcessedLabel,
       maxMessages: gmailMaxMessages
     }),
-    [webhookUrl, webhookSecretForScript, gmailSearchQuery, gmailProcessedLabel, gmailMaxMessages]
+    [webhookUrl, webhookSecretForScript, gmailSearchQuery, gmailMaxMessages]
   );
 
   async function api<T>(url: string, init?: RequestInit): Promise<T> {
@@ -657,17 +663,7 @@ export default function EmailToNotionPage() {
                   value={gmailSearchQuery}
                   onChange={(event) => setGmailSearchQuery(event.target.value)}
                 />
-                <div className="hint">建議保留 `-label:notion-synced`，避免同一封信重複寫入 Notion。</div>
-              </div>
-
-              <div className="field">
-                <label className="label" htmlFor="gmail-label">Processed Label</label>
-                <input
-                  id="gmail-label"
-                  className="input"
-                  value={gmailProcessedLabel}
-                  onChange={(event) => setGmailProcessedLabel(event.target.value)}
-                />
+                <div className="hint">Script 會用 Gmail message ID 記錄已處理信件，不再用 thread label，避免舊信串被整串匯入。</div>
               </div>
 
               <div className="field">

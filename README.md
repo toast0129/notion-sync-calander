@@ -58,8 +58,8 @@ EMAIL_TO_NOTION_WEBHOOK_SECRET=
 Gmail 掛勾：
 
 1. 在 `/email-to-notion` 打開 `Gmail Hook` 區塊。
-2. 設定 `Gmail Search Query`，例如 `in:inbox newer_than:1d -label:notion-synced`。
-3. 設定 `Processed Label`，用來標記已同步信件，避免重複寫入。
+2. 設定 `Gmail Search Query`，例如 `in:inbox newer_than:1d`。
+3. Script 會用 Gmail message ID 記錄已處理信件，避免重複寫入。
 4. 設定 `Max Messages Per Run`，例如 10 代表每次抓最近 10 封 email message。
 5. 如果 `.env.local` 有設定 `EMAIL_TO_NOTION_WEBHOOK_SECRET`，在 `Webhook Secret for Script` 填入同一組 secret。
 6. 按 `Copy Script`。
