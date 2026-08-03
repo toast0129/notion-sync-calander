@@ -147,34 +147,45 @@ function buildGmailAppsScript(input: {
   webhookSecret: string;
   searchQuery: string;
   processedLabel: string;
-  maxThreads: number;
+  maxMessages: number;
 }) {
   return `const WEBHOOK_URL = '${escapeScriptString(input.webhookUrl)}';
 const WEBHOOK_SECRET = '${escapeScriptString(input.webhookSecret)}';
 const SEARCH_QUERY = '${escapeScriptString(input.searchQuery)}';
 const PROCESSED_LABEL = '${escapeScriptString(input.processedLabel)}';
-const MAX_THREADS = ${Number.isFinite(input.maxThreads) ? Math.max(1, Math.floor(input.maxThreads)) : 10};
+const MAX_MESSAGES = ${Number.isFinite(input.maxMessages) ? Math.max(1, Math.floor(input.maxMessages)) : 10};
 
 function syncGmailToNotion() {
   const processedLabel = getOrCreateLabel(PROCESSED_LABEL);
-  const threads = GmailApp.search(SEARCH_QUERY, 0, MAX_THREADS);
+  const threads = GmailApp.search(SEARCH_QUERY, 0, Math.max(MAX_MESSAGES * 2, 10));
+  const sentThreadIds = {};
+  const recentMessages = [];
 
   threads.forEach((thread) => {
-    const messages = thread.getMessages();
+    thread.getMessages().forEach((message) => {
+      recentMessages.push({ thread, message, date: message.getDate().getTime() });
+    });
+  });
 
-    messages.forEach((message) => {
+  recentMessages
+    .sort((a, b) => b.date - a.date)
+    .slice(0, MAX_MESSAGES)
+    .forEach((item) => {
       postEmailToNotion({
-        subject: message.getSubject(),
-        from: message.getFrom(),
-        to: message.getTo(),
-        receivedAt: message.getDate().toISOString(),
-        body: message.getPlainBody(),
-        gmailUrl: 'https://mail.google.com/mail/u/0/#all/' + thread.getId(),
-        attachments: message.getAttachments().map((attachment) => attachment.getName())
+        subject: item.message.getSubject(),
+        from: item.message.getFrom(),
+        to: item.message.getTo(),
+        receivedAt: item.message.getDate().toISOString(),
+        body: item.message.getPlainBody(),
+        gmailUrl: 'https://mail.google.com/mail/u/0/#all/' + item.thread.getId(),
+        attachments: item.message.getAttachments().map((attachment) => attachment.getName())
       });
+
+      sentThreadIds[item.thread.getId()] = item.thread;
     });
 
-    thread.addLabel(processedLabel);
+  Object.keys(sentThreadIds).forEach((threadId) => {
+    sentThreadIds[threadId].addLabel(processedLabel);
   });
 }
 
@@ -218,7 +229,7 @@ export default function EmailToNotionPage() {
   const [error, setError] = useState("");
   const [gmailSearchQuery, setGmailSearchQuery] = useState("in:inbox newer_than:1d -label:notion-synced");
   const [gmailProcessedLabel, setGmailProcessedLabel] = useState("notion-synced");
-  const [gmailMaxThreads, setGmailMaxThreads] = useState(10);
+  const [gmailMaxMessages, setGmailMaxMessages] = useState(10);
   const [webhookSecretForScript, setWebhookSecretForScript] = useState("");
 
   const writableProperties = useMemo(
@@ -244,9 +255,9 @@ export default function EmailToNotionPage() {
       webhookSecret: webhookSecretForScript,
       searchQuery: gmailSearchQuery,
       processedLabel: gmailProcessedLabel,
-      maxThreads: gmailMaxThreads
+      maxMessages: gmailMaxMessages
     }),
-    [webhookUrl, webhookSecretForScript, gmailSearchQuery, gmailProcessedLabel, gmailMaxThreads]
+    [webhookUrl, webhookSecretForScript, gmailSearchQuery, gmailProcessedLabel, gmailMaxMessages]
   );
 
   async function api<T>(url: string, init?: RequestInit): Promise<T> {
@@ -635,15 +646,15 @@ export default function EmailToNotionPage() {
               </div>
 
               <div className="field">
-                <label className="label" htmlFor="gmail-max">Max Threads Per Run</label>
+                <label className="label" htmlFor="gmail-max">Max Messages Per Run</label>
                 <input
                   id="gmail-max"
                   className="input"
                   type="number"
                   min="1"
                   max="50"
-                  value={gmailMaxThreads}
-                  onChange={(event) => setGmailMaxThreads(Number(event.target.value))}
+                  value={gmailMaxMessages}
+                  onChange={(event) => setGmailMaxMessages(Number(event.target.value))}
                 />
               </div>
 

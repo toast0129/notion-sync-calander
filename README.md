@@ -59,11 +59,12 @@ Gmail 掛勾：
 1. 在 `/email-to-notion` 打開 `Gmail Hook` 區塊。
 2. 設定 `Gmail Search Query`，例如 `in:inbox newer_than:1d -label:notion-synced`。
 3. 設定 `Processed Label`，用來標記已同步信件，避免重複寫入。
-4. 如果 `.env.local` 有設定 `EMAIL_TO_NOTION_WEBHOOK_SECRET`，在 `Webhook Secret for Script` 填入同一組 secret。
-5. 按 `Copy Script`。
-6. 到 [Google Apps Script](https://script.google.com/) 建立新專案，貼上程式碼。
-7. 先手動執行 `syncGmailToNotion`，同意 Gmail 與外部連線授權。
-8. 確認 Notion 有新增資料後，執行 `installEveryFiveMinutesTrigger` 建立 5 分鐘同步排程。
+4. 設定 `Max Messages Per Run`，例如 10 代表每次抓最近 10 封 email message。
+5. 如果 `.env.local` 有設定 `EMAIL_TO_NOTION_WEBHOOK_SECRET`，在 `Webhook Secret for Script` 填入同一組 secret。
+6. 按 `Copy Script`。
+7. 到 [Google Apps Script](https://script.google.com/) 建立新專案，貼上程式碼。
+8. 先手動執行 `syncGmailToNotion`，同意 Gmail 與外部連線授權。
+9. 確認 Notion 有新增資料後，執行 `installEveryFiveMinutesTrigger` 建立 5 分鐘同步排程。
 
 注意：Gmail Apps Script 無法呼叫 `localhost`。正式使用時，`NEXT_PUBLIC_BASE_URL` 必須是公司內網可連或公開 HTTPS 網址。
 
