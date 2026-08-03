@@ -1,8 +1,14 @@
 import { randomUUID } from "crypto";
 import { getBaseUrl } from "./env";
-import type { CalendarFeed, CalendarFeedInput } from "./types";
+import type { CalendarFeed, CalendarFeedInput, EmailToNotionConfig } from "./types";
 
 const KV_KEY = "feeds";
+const EMAIL_TO_NOTION_KEY = "email-to-notion-config";
+const EMPTY_EMAIL_TO_NOTION_CONFIG: EmailToNotionConfig = {
+  enabled: false,
+  databaseId: "",
+  mappings: []
+};
 
 async function kvReadFeeds(): Promise<CalendarFeed[]> {
   const { Redis } = await import("@upstash/redis");
@@ -45,6 +51,49 @@ async function localWriteFeeds(feeds: CalendarFeed[]): Promise<void> {
   const dataFile = path.join(dataDir, "feeds.json");
   await mkdir(dataDir, { recursive: true });
   await writeFile(dataFile, JSON.stringify(feeds, null, 2), "utf8");
+}
+
+async function localReadEmailToNotionConfig(): Promise<EmailToNotionConfig> {
+  const { mkdir, readFile, writeFile } = await import("fs/promises");
+  const path = await import("path");
+  const dataDir = path.join(process.cwd(), "data");
+  const dataFile = path.join(dataDir, "email-to-notion.json");
+  await mkdir(dataDir, { recursive: true });
+  try {
+    const raw = await readFile(dataFile, "utf8");
+    return { ...EMPTY_EMAIL_TO_NOTION_CONFIG, ...(JSON.parse(raw) as EmailToNotionConfig) };
+  } catch {
+    await writeFile(dataFile, JSON.stringify(EMPTY_EMAIL_TO_NOTION_CONFIG, null, 2), "utf8");
+    return EMPTY_EMAIL_TO_NOTION_CONFIG;
+  }
+}
+
+async function localWriteEmailToNotionConfig(config: EmailToNotionConfig): Promise<void> {
+  const { mkdir, writeFile } = await import("fs/promises");
+  const path = await import("path");
+  const dataDir = path.join(process.cwd(), "data");
+  const dataFile = path.join(dataDir, "email-to-notion.json");
+  await mkdir(dataDir, { recursive: true });
+  await writeFile(dataFile, JSON.stringify(config, null, 2), "utf8");
+}
+
+async function kvReadEmailToNotionConfig(): Promise<EmailToNotionConfig> {
+  const { Redis } = await import("@upstash/redis");
+  const redis = new Redis({
+    url: process.env.UPSTASH_REDIS_REST_KV_REST_API_URL!,
+    token: process.env.UPSTASH_REDIS_REST_KV_REST_API_TOKEN!,
+  });
+  const data = await redis.get<EmailToNotionConfig>(EMAIL_TO_NOTION_KEY);
+  return { ...EMPTY_EMAIL_TO_NOTION_CONFIG, ...(data ?? {}) };
+}
+
+async function kvWriteEmailToNotionConfig(config: EmailToNotionConfig): Promise<void> {
+  const { Redis } = await import("@upstash/redis");
+  const redis = new Redis({
+    url: process.env.UPSTASH_REDIS_REST_KV_REST_API_URL!,
+    token: process.env.UPSTASH_REDIS_REST_KV_REST_API_TOKEN!,
+  });
+  await redis.set(EMAIL_TO_NOTION_KEY, config);
 }
 
 function useKv(): boolean {
@@ -119,4 +168,21 @@ export async function deleteFeed(id: string) {
 export async function getFeed(id: string) {
   const feeds = await readFeeds();
   return feeds.find((feed) => feed.id === id) ?? null;
+}
+
+export async function readEmailToNotionConfig(): Promise<EmailToNotionConfig> {
+  return useKv() ? kvReadEmailToNotionConfig() : localReadEmailToNotionConfig();
+}
+
+export async function writeEmailToNotionConfig(input: EmailToNotionConfig): Promise<EmailToNotionConfig> {
+  const config: EmailToNotionConfig = {
+    ...input,
+    databaseId: input.databaseId.trim(),
+    mappings: input.mappings.filter((mapping) => mapping.field && mapping.property.trim()),
+    defaultStatus: input.defaultStatus?.trim() || undefined,
+    defaultCategory: input.defaultCategory?.trim() || undefined,
+    updatedAt: new Date().toISOString()
+  };
+  await (useKv() ? kvWriteEmailToNotionConfig(config) : localWriteEmailToNotionConfig(config));
+  return config;
 }

@@ -76,3 +76,40 @@ export type NotionPageEvent = {
   end?: string;
   allDay: boolean;
 };
+
+export type EmailToNotionField =
+  | "subject"
+  | "from"
+  | "to"
+  | "receivedAt"
+  | "body"
+  | "gmailUrl"
+  | "attachments"
+  | "status"
+  | "category";
+
+export type EmailToNotionMapping = {
+  field: EmailToNotionField;
+  property: string;
+};
+
+export type EmailToNotionConfig = {
+  enabled: boolean;
+  databaseId: string;
+  mappings: EmailToNotionMapping[];
+  defaultStatus?: string;
+  defaultCategory?: string;
+  updatedAt?: string;
+};
+
+export type EmailToNotionMessage = {
+  subject: string;
+  from?: string;
+  to?: string;
+  receivedAt?: string;
+  body?: string;
+  gmailUrl?: string;
+  attachments?: string[];
+  status?: string;
+  category?: string;
+};

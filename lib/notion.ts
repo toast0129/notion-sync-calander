@@ -3,6 +3,8 @@ import type {
   CalendarFeed,
   DatabaseSummary,
   FeedFilter,
+  EmailToNotionConfig,
+  EmailToNotionMessage,
   NotionPageEvent,
   NotionPropertyType,
   PropertySummary
@@ -180,6 +182,169 @@ export async function validateFeedSettings(feed: CalendarFeed | Omit<CalendarFee
       throw new AppError(`Filter property "${filter.property}" does not exist.`, 400);
     }
   }
+}
+
+function textContent(value: unknown) {
+  return String(value ?? "").trim();
+}
+
+function getEmailFieldValue(message: EmailToNotionMessage, field: EmailToNotionConfig["mappings"][number]["field"], config: EmailToNotionConfig) {
+  switch (field) {
+    case "subject":
+      return message.subject;
+    case "from":
+      return message.from;
+    case "to":
+      return message.to;
+    case "receivedAt":
+      return message.receivedAt || new Date().toISOString();
+    case "body":
+      return message.body;
+    case "gmailUrl":
+      return message.gmailUrl;
+    case "attachments":
+      return message.attachments?.join("\n");
+    case "status":
+      return message.status || config.defaultStatus;
+    case "category":
+      return message.category || config.defaultCategory;
+    default:
+      return "";
+  }
+}
+
+function toNotionCreateProperty(property: PropertySummary, value: unknown) {
+  const content = textContent(value);
+
+  if (!content && property.type !== "checkbox") {
+    return undefined;
+  }
+
+  switch (property.type) {
+    case "title":
+      return { title: [{ type: "text", text: { content: content.slice(0, 2000) } }] };
+    case "rich_text":
+      return { rich_text: [{ type: "text", text: { content: content.slice(0, 2000) } }] };
+    case "url":
+      return { url: content };
+    case "date": {
+      const date = new Date(content);
+      if (Number.isNaN(date.getTime())) {
+        return undefined;
+      }
+      return { date: { start: date.toISOString() } };
+    }
+    case "select":
+      return { select: { name: content } };
+    case "status":
+      return { status: { name: content } };
+    case "multi_select":
+      return {
+        multi_select: content
+          .split(/[,，\n]/)
+          .map((item) => item.trim())
+          .filter(Boolean)
+          .map((name) => ({ name }))
+      };
+    case "checkbox":
+      return { checkbox: value === true || content.toLowerCase() === "true" || content === "1" };
+    default:
+      throw new AppError(`Property "${property.name}" uses unsupported type "${property.type}" for email sync.`, 400);
+  }
+}
+
+export async function validateEmailToNotionConfig(config: EmailToNotionConfig) {
+  if (!config.databaseId?.trim()) {
+    throw new AppError("Target Notion database is required.", 400);
+  }
+
+  const properties = await getDatabaseProperties(config.databaseId);
+  const byName = new Map(properties.map((property) => [property.name, property]));
+  const titleMapping = config.mappings.find((mapping) => byName.get(mapping.property)?.type === "title");
+
+  if (!titleMapping) {
+    throw new AppError("Map at least one email field to a Notion title property.", 400);
+  }
+
+  for (const mapping of config.mappings) {
+    const property = byName.get(mapping.property);
+    if (!property) {
+      throw new AppError(`Mapped property "${mapping.property}" does not exist.`, 400);
+    }
+
+    if (property.type === "people" || property.type === "relation") {
+      throw new AppError(`Property "${property.name}" cannot be written from email text yet. Use a text/select/status field instead.`, 400);
+    }
+  }
+
+  validateMappedOptionDefault(config, byName, "status", config.defaultStatus, "Default status");
+  validateMappedOptionDefault(config, byName, "category", config.defaultCategory, "Default category");
+}
+
+function validateMappedOptionDefault(
+  config: EmailToNotionConfig,
+  properties: Map<string, PropertySummary>,
+  field: "status" | "category",
+  value: string | undefined,
+  label: string
+) {
+  if (!value) {
+    return;
+  }
+
+  const mapping = config.mappings.find((item) => item.field === field);
+  if (!mapping) {
+    throw new AppError(`${label} requires a mapped ${field} property.`, 400);
+  }
+
+  const property = properties.get(mapping.property);
+  if (!property?.options?.length) {
+    throw new AppError(`${label} must come from a Notion select, status, or multi-select option.`, 400);
+  }
+
+  if (!property.options.includes(value)) {
+    throw new AppError(`${label} "${value}" is not an option on "${property.name}".`, 400);
+  }
+}
+
+export async function createNotionPageFromEmail(config: EmailToNotionConfig, message: EmailToNotionMessage) {
+  if (!message.subject?.trim()) {
+    throw new AppError("Email subject is required.", 400);
+  }
+
+  if (!config.databaseId || config.mappings.length === 0) {
+    throw new AppError("Email to Notion is not configured.", 400);
+  }
+
+  const properties = await getDatabaseProperties(config.databaseId);
+  const byName = new Map(properties.map((property) => [property.name, property]));
+  const notionProperties: Record<string, unknown> = {};
+
+  for (const mapping of config.mappings) {
+    const property = byName.get(mapping.property);
+    if (!property) {
+      throw new AppError(`Mapped property "${mapping.property}" does not exist.`, 400);
+    }
+
+    const notionProperty = toNotionCreateProperty(
+      property,
+      getEmailFieldValue(message, mapping.field, config)
+    );
+
+    if (notionProperty) {
+      notionProperties[property.name] = notionProperty;
+    }
+  }
+
+  const page = await notionRequest<{ id: string; url: string }>("/pages", {
+    method: "POST",
+    body: JSON.stringify({
+      parent: { database_id: config.databaseId },
+      properties: notionProperties
+    })
+  });
+
+  return page;
 }
 
 async function queryDatabasePages(databaseId: string): Promise<NotionPage[]> {
