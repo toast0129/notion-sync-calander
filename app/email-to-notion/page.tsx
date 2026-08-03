@@ -14,8 +14,8 @@ const emailFields: Array<{ field: EmailToNotionField; label: string; hint: strin
   { field: "subject", label: "Subject", hint: "建議對應 Notion title 欄位。" },
   { field: "from", label: "From", hint: "寄件者名稱或 email。" },
   { field: "to", label: "To", hint: "收件者或群組信箱。" },
+  { field: "cc", label: "Cc", hint: "收件者副本，只寫入 email address。" },
   { field: "receivedAt", label: "Received At", hint: "建議對應 date 欄位。" },
-  { field: "body", label: "Body", hint: "信件內容或摘要，建議對應 rich text。" },
   { field: "gmailUrl", label: "Gmail Link", hint: "原始 Gmail 連結，建議對應 URL 欄位。" },
   { field: "attachments", label: "Attachments", hint: "附件名稱清單。" },
   { field: "status", label: "Status", hint: "寫入預設處理狀態。" },
@@ -26,6 +26,7 @@ const defaultMessage: EmailToNotionMessage = {
   subject: "測試信件：Email to Notion",
   from: "sender@example.com",
   to: "team@example.com",
+  cc: "manager@example.com",
   receivedAt: "",
   body: "這是一封測試信，用來確認 email 內容可以寫入 Notion database。",
   gmailUrl: "https://mail.google.com/",
@@ -90,7 +91,8 @@ function buildDefaultMappings(properties: PropertySummary[]): EmailToNotionMappi
   const title = chooseProperty(properties, used, ["title"], ["subject", "title", "主旨", "標題", "名稱"]);
   const receivedAt = chooseProperty(properties, used, ["date"], ["received", "date", "time", "日期", "時間"]);
   const from = chooseProperty(properties, used, ["rich_text", "url"], ["from", "sender", "寄件"]);
-  const body = chooseProperty(properties, used, ["rich_text"], ["body", "summary", "content", "內容", "摘要", "備註"]);
+  const to = chooseProperty(properties, used, ["rich_text"], ["to", "recipient", "收件者"]);
+  const cc = chooseProperty(properties, used, ["rich_text"], ["cc", "副本", "收件者副本"]);
   const gmailUrl = chooseProperty(properties, used, ["url"], ["gmail", "url", "link", "連結"]);
   const status = chooseProperty(properties, used, ["status", "select"], ["status", "狀態"]);
   const category = chooseProperty(properties, used, ["select", "status", "multi_select"], ["category", "分類", "類別"]);
@@ -99,7 +101,8 @@ function buildDefaultMappings(properties: PropertySummary[]): EmailToNotionMappi
     ["subject", title],
     ["receivedAt", receivedAt],
     ["from", from],
-    ["body", body],
+    ["to", to],
+    ["cc", cc],
     ["gmailUrl", gmailUrl],
     ["status", status],
     ["category", category]
@@ -126,6 +129,7 @@ function samplePayload(message: EmailToNotionMessage) {
       subject: message.subject,
       from: message.from,
       to: message.to,
+      cc: message.cc,
       receivedAt: message.receivedAt || "2026-08-03T10:00:00.000Z",
       body: message.body,
       gmailUrl: message.gmailUrl,
@@ -174,7 +178,8 @@ function syncGmailToNotion() {
       postEmailToNotion({
         subject: item.message.getSubject(),
         from: item.message.getFrom(),
-        to: item.message.getTo(),
+        to: extractEmailAddresses(item.message.getTo()),
+        cc: extractEmailAddresses(item.message.getCc()),
         receivedAt: item.message.getDate().toISOString(),
         body: item.message.getPlainBody(),
         gmailUrl: 'https://mail.google.com/mail/u/0/#all/' + item.thread.getId(),
@@ -205,8 +210,22 @@ function postEmailToNotion(payload) {
   }
 }
 
+function extractEmailAddresses(value) {
+  if (!value) return '';
+  const matches = String(value).match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi);
+  return matches ? matches.join('\\n') : String(value);
+}
+
 function getOrCreateLabel(name) {
   return GmailApp.getUserLabelByName(name) || GmailApp.createLabel(name);
+}
+
+function installDailyTrigger() {
+  ScriptApp.newTrigger('syncGmailToNotion')
+    .timeBased()
+    .everyDays(1)
+    .atHour(9)
+    .create();
 }
 
 function installEveryFiveMinutesTrigger() {
@@ -214,6 +233,12 @@ function installEveryFiveMinutesTrigger() {
     .timeBased()
     .everyMinutes(5)
     .create();
+}
+
+function deleteAllTriggers() {
+  ScriptApp.getProjectTriggers().forEach((trigger) => {
+    ScriptApp.deleteTrigger(trigger);
+  });
 }`;
 }
 
@@ -723,6 +748,10 @@ export default function EmailToNotionPage() {
                   <input id="to" className="input" value={message.to ?? ""} onChange={(event) => updateMessage("to", event.target.value)} />
                 </div>
                 <div className="field">
+                  <label className="label" htmlFor="cc">Cc</label>
+                  <input id="cc" className="input" value={message.cc ?? ""} onChange={(event) => updateMessage("cc", event.target.value)} />
+                </div>
+                <div className="field">
                   <label className="label" htmlFor="received-at">Received At</label>
                   <input
                     id="received-at"
@@ -769,6 +798,7 @@ export default function EmailToNotionPage() {
                 <div className="field full">
                   <label className="label" htmlFor="body">Body</label>
                   <textarea id="body" className="textarea" value={message.body ?? ""} onChange={(event) => updateMessage("body", event.target.value)} />
+                  <div className="hint">信件內容會寫到 Notion page 內文，不再寫進 database 欄位。</div>
                 </div>
               </div>
 

@@ -19,11 +19,21 @@ function assertWebhookSecret(request: Request) {
   }
 }
 
+function emailAddresses(value: string | undefined) {
+  if (!value) {
+    return undefined;
+  }
+
+  const matches = value.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi);
+  return matches?.join("\n") || value.trim();
+}
+
 function parseMessage(body: Partial<EmailToNotionMessage>): EmailToNotionMessage {
   return {
     subject: body.subject?.trim() ?? "",
     from: body.from?.trim() || undefined,
-    to: body.to?.trim() || undefined,
+    to: emailAddresses(body.to),
+    cc: emailAddresses(body.cc),
     receivedAt: body.receivedAt?.trim() || new Date().toISOString(),
     body: body.body?.trim() || undefined,
     gmailUrl: body.gmailUrl?.trim() || undefined,

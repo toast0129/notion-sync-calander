@@ -81,6 +81,7 @@ export type EmailToNotionField =
   | "subject"
   | "from"
   | "to"
+  | "cc"
   | "receivedAt"
   | "body"
   | "gmailUrl"
@@ -106,6 +107,7 @@ export type EmailToNotionMessage = {
   subject: string;
   from?: string;
   to?: string;
+  cc?: string;
   receivedAt?: string;
   body?: string;
   gmailUrl?: string;

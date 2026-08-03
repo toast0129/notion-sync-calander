@@ -49,10 +49,11 @@ EMAIL_TO_NOTION_WEBHOOK_SECRET=
 1. 進入 `/email-to-notion`。
 2. 選擇目標 Notion database。
 3. 把 `Subject` 對應到 Notion title 欄位。
-4. 視需求對應 `From`、`Received At`、`Body`、`Gmail Link`、`Status`、`Category`。
-5. 勾選 `Enable email webhook`。
-6. 按 `Save Mapping`。
-7. 用 `Send Test to Notion` 測試是否成功建立 Notion page。
+4. 視需求對應 `From`、`To`、`Cc`、`Received At`、`Gmail Link`、`Status`、`Category`。
+5. `Body` 不需要對應 database 欄位；信件內容會寫到 Notion page 內文。
+6. 勾選 `Enable email webhook`。
+7. 按 `Save Mapping`。
+8. 用 `Send Test to Notion` 測試是否成功建立 Notion page。
 
 Gmail 掛勾：
 
@@ -82,6 +83,7 @@ Content-Type: application/json
   "subject": "客戶詢價",
   "from": "customer@example.com",
   "to": "sales@example.com",
+  "cc": "manager@example.com",
   "receivedAt": "2026-08-03T10:00:00.000Z",
   "body": "客戶詢問設備報價與交期。",
   "gmailUrl": "https://mail.google.com/",

@@ -9,6 +9,7 @@ const EMAIL_FIELDS = new Set<EmailToNotionField>([
   "subject",
   "from",
   "to",
+  "cc",
   "receivedAt",
   "body",
   "gmailUrl",

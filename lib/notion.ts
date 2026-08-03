@@ -188,6 +188,60 @@ function textContent(value: unknown) {
   return String(value ?? "").trim();
 }
 
+function splitText(value: string, size = 1800) {
+  const chunks: string[] = [];
+  for (let index = 0; index < value.length; index += size) {
+    chunks.push(value.slice(index, index + size));
+  }
+  return chunks;
+}
+
+function emailBodyChildren(message: EmailToNotionMessage) {
+  const body = textContent(message.body);
+  const attachments = message.attachments?.filter(Boolean) ?? [];
+  const children: unknown[] = [];
+
+  if (body) {
+    children.push({
+      object: "block",
+      type: "heading_2",
+      heading_2: {
+        rich_text: [{ type: "text", text: { content: "信件內容" } }]
+      }
+    });
+
+    children.push(
+      ...splitText(body).slice(0, 80).map((content) => ({
+        object: "block",
+        type: "paragraph",
+        paragraph: {
+          rich_text: [{ type: "text", text: { content } }]
+        }
+      }))
+    );
+  }
+
+  if (attachments.length > 0) {
+    children.push({
+      object: "block",
+      type: "heading_3",
+      heading_3: {
+        rich_text: [{ type: "text", text: { content: "附件" } }]
+      }
+    });
+
+    children.push({
+      object: "block",
+      type: "bulleted_list_item",
+      bulleted_list_item: {
+        rich_text: [{ type: "text", text: { content: attachments.join("\n").slice(0, 2000) } }]
+      }
+    });
+  }
+
+  return children;
+}
+
 function getEmailFieldValue(message: EmailToNotionMessage, field: EmailToNotionConfig["mappings"][number]["field"], config: EmailToNotionConfig) {
   switch (field) {
     case "subject":
@@ -196,6 +250,8 @@ function getEmailFieldValue(message: EmailToNotionMessage, field: EmailToNotionC
       return message.from;
     case "to":
       return message.to;
+    case "cc":
+      return message.cc;
     case "receivedAt":
       return message.receivedAt || new Date().toISOString();
     case "body":
@@ -267,6 +323,10 @@ export async function validateEmailToNotionConfig(config: EmailToNotionConfig) {
   }
 
   for (const mapping of config.mappings) {
+    if (mapping.field === "body") {
+      continue;
+    }
+
     const property = byName.get(mapping.property);
     if (!property) {
       throw new AppError(`Mapped property "${mapping.property}" does not exist.`, 400);
@@ -340,7 +400,8 @@ export async function createNotionPageFromEmail(config: EmailToNotionConfig, mes
     method: "POST",
     body: JSON.stringify({
       parent: { database_id: config.databaseId },
-      properties: notionProperties
+      properties: notionProperties,
+      children: emailBodyChildren(message)
     })
   });
 
