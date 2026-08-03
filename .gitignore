@@ -8,3 +8,5 @@ dev-server.err.log
 dev-server.out.log
 tsconfig.tsbuildinfo
 config.yml
+.vercel
+.env*
