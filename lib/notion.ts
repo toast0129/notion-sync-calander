@@ -196,39 +196,153 @@ function splitText(value: string, size = 1800) {
   return chunks;
 }
 
+function cleanEmailLine(line: string) {
+  return line
+    .replace(/\u00a0/g, " ")
+    .replace(/<mailto:[^>]+>/gi, "")
+    .replace(/https:\/\/www\.google\.com\/maps\/search\/\S+/gi, "[Google Maps]")
+    .replace(/<https?:\/\/[^>\s]+>/gi, "")
+    .replace(/\[image:[^\]]+\]/gi, "[圖片]")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function stripQuotePrefix(line: string) {
+  return line.replace(/^(\s*>+\s*)+/, "").trim();
+}
+
+function isSkippableEmailLine(line: string) {
+  return !line || /^[-_]{3,}$/.test(line) || /^>+$/.test(line);
+}
+
+function splitEmailBody(body: string) {
+  const main: string[] = [];
+  const quoted: string[] = [];
+
+  for (const rawLine of body.replace(/\r/g, "").split("\n")) {
+    const isQuoted = /^\s*>/.test(rawLine);
+    const cleaned = cleanEmailLine(isQuoted ? stripQuotePrefix(rawLine) : rawLine);
+
+    if (isSkippableEmailLine(cleaned)) {
+      if (!isQuoted && main.length > 0 && main[main.length - 1] !== "") {
+        main.push("");
+      }
+      continue;
+    }
+
+    if (isQuoted) {
+      quoted.push(cleaned);
+    } else {
+      main.push(cleaned);
+    }
+  }
+
+  return {
+    main: compactEmailLines(main),
+    quoted: compactEmailLines(quoted)
+  };
+}
+
+function compactEmailLines(lines: string[]) {
+  const compacted: string[] = [];
+
+  for (const line of lines) {
+    if (!line) {
+      if (compacted.length > 0 && compacted[compacted.length - 1] !== "") {
+        compacted.push("");
+      }
+      continue;
+    }
+
+    if (compacted[compacted.length - 1] !== line) {
+      compacted.push(line);
+    }
+  }
+
+  while (compacted[0] === "") compacted.shift();
+  while (compacted[compacted.length - 1] === "") compacted.pop();
+  return compacted;
+}
+
+function emailParagraphs(lines: string[]) {
+  const paragraphs: string[] = [];
+  let current: string[] = [];
+
+  for (const line of lines) {
+    if (!line) {
+      if (current.length > 0) {
+        paragraphs.push(current.join("\n"));
+        current = [];
+      }
+      continue;
+    }
+
+    current.push(line);
+  }
+
+  if (current.length > 0) {
+    paragraphs.push(current.join("\n"));
+  }
+
+  return paragraphs;
+}
+
+function textBlock(type: "paragraph" | "quote", content: string) {
+  return {
+    object: "block",
+    type,
+    [type]: {
+      rich_text: [{ type: "text", text: { content } }]
+    }
+  };
+}
+
+function headingBlock(type: "heading_2" | "heading_3", content: string) {
+  return {
+    object: "block",
+    type,
+    [type]: {
+      rich_text: [{ type: "text", text: { content } }]
+    }
+  };
+}
+
 function emailBodyChildren(message: EmailToNotionMessage) {
   const body = textContent(message.body);
   const attachments = message.attachments?.filter(Boolean) ?? [];
   const children: unknown[] = [];
 
   if (body) {
-    children.push({
-      object: "block",
-      type: "heading_2",
-      heading_2: {
-        rich_text: [{ type: "text", text: { content: "信件內容" } }]
-      }
-    });
+    const { main, quoted } = splitEmailBody(body);
+    const mainParagraphs = emailParagraphs(main);
+    const quotedParagraphs = emailParagraphs(quoted);
 
-    children.push(
-      ...splitText(body).slice(0, 80).map((content) => ({
-        object: "block",
-        type: "paragraph",
-        paragraph: {
-          rich_text: [{ type: "text", text: { content } }]
-        }
-      }))
-    );
+    children.push(headingBlock("heading_2", "信件內容"));
+
+    if (mainParagraphs.length > 0) {
+      children.push(
+        ...mainParagraphs
+          .flatMap((paragraph) => splitText(paragraph))
+          .slice(0, 40)
+          .map((content) => textBlock("paragraph", content))
+      );
+    } else {
+      children.push(textBlock("paragraph", "此封信沒有可讀取的純文字內容。"));
+    }
+
+    if (quotedParagraphs.length > 0) {
+      children.push(headingBlock("heading_3", "引用紀錄"));
+      children.push(
+        ...quotedParagraphs
+          .flatMap((paragraph) => splitText(paragraph))
+          .slice(0, 40)
+          .map((content) => textBlock("quote", content))
+      );
+    }
   }
 
   if (attachments.length > 0) {
-    children.push({
-      object: "block",
-      type: "heading_3",
-      heading_3: {
-        rich_text: [{ type: "text", text: { content: "附件" } }]
-      }
-    });
+    children.push(headingBlock("heading_3", "附件"));
 
     children.push({
       object: "block",
@@ -381,6 +495,10 @@ export async function createNotionPageFromEmail(config: EmailToNotionConfig, mes
   const notionProperties: Record<string, unknown> = {};
 
   for (const mapping of config.mappings) {
+    if (mapping.field === "body") {
+      continue;
+    }
+
     const property = byName.get(mapping.property);
     if (!property) {
       throw new AppError(`Mapped property "${mapping.property}" does not exist.`, 400);
