@@ -39,6 +39,7 @@ function parseFeedInput(body: Partial<CalendarFeedInput>): CalendarFeedInput {
       ? body.descriptionProperties.filter(Boolean)
       : [],
     filters: Array.isArray(body.filters) ? body.filters : [],
+    filterMode: body.filterMode === "or" ? "or" : "and",
     disabled: Boolean(body.disabled)
   };
 }

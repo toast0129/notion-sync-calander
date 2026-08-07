@@ -732,9 +732,18 @@ function pageToEvent(page: NotionPage, feed: CalendarFeed): NotionPageEvent | nu
 
 export async function getFeedEvents(feed: CalendarFeed) {
   const pages = await queryDatabasePages(feed.databaseId);
+  const matchesFilters = (page: NotionPage) => {
+    if (feed.filters.length === 0) {
+      return true;
+    }
+
+    return feed.filterMode === "or"
+      ? feed.filters.some((filter) => matchesFilter(page, filter))
+      : feed.filters.every((filter) => matchesFilter(page, filter));
+  };
 
   return pages
-    .filter((page) => feed.filters.every((filter) => matchesFilter(page, filter)))
+    .filter(matchesFilters)
     .map((page) => pageToEvent(page, feed))
     .filter((event): event is NotionPageEvent => Boolean(event));
 }

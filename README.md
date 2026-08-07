@@ -101,6 +101,15 @@ x-email-to-notion-secret: your_secret
 
 ## 驗證指令
 
+## 行事曆 Filter Match Mode
+
+Calendar Feed 的 filters 支援兩種模式：
+
+- `All filters must match (AND)`：所有條件都符合才顯示。
+- `Any filter can match (OR)`：任一條件符合就顯示。
+
+例如同一個人可能在 Notion 會議裡是 `負責人` 或 `參與人員`，可設定兩個 contains 條件並選 OR。
+
 ```bash
 npm run typecheck
 npm run build

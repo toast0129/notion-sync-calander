@@ -49,7 +49,8 @@ const emptyForm: CalendarFeedInput = {
   titleProperty: "",
   locationProperty: "",
   descriptionProperties: [],
-  filters: []
+  filters: [],
+  filterMode: "and"
 };
 
 function labelize(value: string) {
@@ -344,6 +345,7 @@ export default function Home() {
       locationProperty: feed.locationProperty ?? "",
       descriptionProperties: feed.descriptionProperties,
       filters: feed.filters,
+      filterMode: feed.filterMode ?? "and",
       disabled: feed.disabled
     });
     await loadProperties(feed.databaseId, true);
@@ -613,12 +615,27 @@ export default function Home() {
           <div className="panel-header">
             <div>
               <h2 className="panel-title">Filter Settings</h2>
-              <div className="panel-subtitle">建立 Notion-like filters，決定哪些頁面要出現在 feed。</div>
+              <div className="panel-subtitle">建立 Notion-like filters，決定哪些頁面要出現在 feed。AND 需要全部符合，OR 只要其中一個符合。</div>
             </div>
             <button className="btn" onClick={addFilter} disabled={properties.length === 0}>Add Filter</button>
           </div>
 
           <div className="panel-body">
+            <div className="form-grid" style={{ marginBottom: 18 }}>
+              <div className="field">
+                <label className="label" htmlFor="filter-mode">Filter Match Mode</label>
+                <select
+                  id="filter-mode"
+                  className="select"
+                  value={form.filterMode ?? "and"}
+                  onChange={(event) => updateForm("filterMode", event.target.value as CalendarFeedInput["filterMode"])}
+                >
+                  <option value="and">All filters must match (AND)</option>
+                  <option value="or">Any filter can match (OR)</option>
+                </select>
+              </div>
+            </div>
+
             {form.filters.length > 0 ? (
               <div className="filter-list">
                 {form.filters.map((filter, index) => {

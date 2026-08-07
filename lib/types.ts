@@ -30,6 +30,8 @@ export type FeedFilter = {
   value: string | boolean;
 };
 
+export type FilterMode = "and" | "or";
+
 export type CalendarFeedInput = {
   name: string;
   databaseId: string;
@@ -39,6 +41,7 @@ export type CalendarFeedInput = {
   locationProperty?: string;
   descriptionProperties: string[];
   filters: FeedFilter[];
+  filterMode?: FilterMode;
   disabled?: boolean;
 };
 
