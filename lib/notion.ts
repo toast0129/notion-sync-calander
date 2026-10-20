@@ -550,7 +550,7 @@ async function queryDatabasePages(databaseId: string): Promise<NotionPage[]> {
   return pages;
 }
 
-function valueFromProperty(property: NotionProperty | undefined): unknown {
+function valueFromProperty(property: NotionProperty | undefined, forDisplay = false): unknown {
   if (!property) {
     return "";
   }
@@ -571,6 +571,10 @@ function valueFromProperty(property: NotionProperty | undefined): unknown {
         ? property.people
             .flatMap((person) => {
               const typed = person as { id?: string; name?: string; person?: { email?: string } };
+              // IDs and email aliases are useful for filters, but not calendar display.
+              if (forDisplay) {
+                return [typed.name?.trim() || typed.person?.email?.trim() || "未命名使用者"];
+              }
               return [typed.name, typed.person?.email, typed.id].filter(Boolean);
             })
         : [];
@@ -709,7 +713,7 @@ function pageToEvent(page: NotionPage, feed: CalendarFeed): NotionPageEvent | nu
 
   const description = feed.descriptionProperties
     .map((propertyName) => {
-      const value = valueFromProperty(page.properties[propertyName]);
+      const value = valueFromProperty(page.properties[propertyName], true);
       return hasValue(value) ? `${propertyName}: ${formatValue(value)}` : "";
     })
     .filter(Boolean)
@@ -719,9 +723,9 @@ function pageToEvent(page: NotionPage, feed: CalendarFeed): NotionPageEvent | nu
     id: page.id,
     url: page.url,
     lastEditedTime: page.last_edited_time,
-    title: formatValue(valueFromProperty(page.properties[feed.titleProperty])) || "Untitled event",
+    title: formatValue(valueFromProperty(page.properties[feed.titleProperty], true)) || "Untitled event",
     location: feed.locationProperty
-      ? formatValue(valueFromProperty(page.properties[feed.locationProperty]))
+      ? formatValue(valueFromProperty(page.properties[feed.locationProperty], true))
       : undefined,
     description: [description, `Notion: ${page.url}`].filter(Boolean).join("\n\n"),
     start: date.start,
