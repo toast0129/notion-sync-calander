@@ -152,7 +152,12 @@ export async function updateFeedStatus(
   const feeds = await readFeeds();
   const index = feeds.findIndex((feed) => feed.id === id);
   if (index === -1) return null;
-  feeds[index] = { ...feeds[index], ...patch, updatedAt: new Date().toISOString() };
+  feeds[index] = {
+    ...feeds[index],
+    ...patch,
+    errorMessage: patch.state === "error" ? patch.errorMessage : undefined,
+    updatedAt: new Date().toISOString()
+  };
   await writeFeeds(feeds);
   return feeds[index];
 }

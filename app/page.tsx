@@ -170,14 +170,20 @@ export default function Home() {
           setFeeds((current) =>
             current.map((item) =>
               item.id === feed.id
-                ? { ...item, state: "available", lastUpdated: payload.lastUpdated }
+                ? { ...item, state: "available", errorMessage: undefined, lastUpdated: payload.lastUpdated }
                 : item
             )
           );
           setLastRefreshTime(payload.lastUpdated);
           addSyncLog(feed.name, "success", payload.eventCount);
         } catch (e) {
-          addSyncLog(feed.name, "error", undefined, e instanceof Error ? e.message : "Auto refresh failed.");
+          const message = e instanceof Error ? e.message : "Auto refresh failed.";
+          setFeeds((current) =>
+            current.map((item) =>
+              item.id === feed.id ? { ...item, state: "error", errorMessage: message } : item
+            )
+          );
+          addSyncLog(feed.name, "error", undefined, message);
         }
       }, feed.refreshRate * 1000);
 
@@ -392,7 +398,7 @@ export default function Home() {
       setFeeds((current) =>
         current.map((feed) =>
           feed.id === feedId
-            ? { ...feed, state: "available", lastUpdated: payload.lastUpdated }
+            ? { ...feed, state: "available", errorMessage: undefined, lastUpdated: payload.lastUpdated }
             : feed
         )
       );
@@ -401,6 +407,11 @@ export default function Home() {
       setNotice("Synced successfully.");
     } catch (e) {
       const message = e instanceof Error ? e.message : "Refresh failed.";
+      setFeeds((current) =>
+        current.map((feed) =>
+          feed.id === feedId ? { ...feed, state: "error", errorMessage: message } : feed
+        )
+      );
       addSyncLog(feedName, "error", undefined, message);
       setError(message);
     } finally {
