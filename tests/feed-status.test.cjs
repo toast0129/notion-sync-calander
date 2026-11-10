@@ -35,33 +35,3 @@ test('stored error is removed after a successful refresh and stays removed after
   assert.equal(records[0].errorMessage, 'New timeout');
   assert.equal(records[0].lastUpdated, 'success-time');
 });
-
-for (const mode of ['manual', 'automatic']) {
-  test(`${mode} refresh updates errors immediately and clears them on recovery`, async () => {
-    let feeds = [{ id: 'a', name: 'A', state: 'available', lastUpdated: 'previous', refreshRate: 300 },
-      { id: 'b', name: 'B', state: 'disabled', disabled: true }];
-    let fail = true;
-    let callback;
-    const bindings = {
-      api: async () => { if (fail) throw new Error('New timeout'); return { lastUpdated: 'new', eventCount: 2 }; },
-      setFeeds: updater => { feeds = updater(feeds); },
-      setRefreshingIds: () => {}, setError: () => {}, setNotice: () => {},
-      setLastRefreshTime: () => {}, addSyncLog: () => {},
-      autoRefreshTimers: { current: new Map() },
-      clearInterval: () => {}, setInterval: fn => { callback = fn; return 1; }
-    };
-    const run = loadFunction('app/page.tsx', mode === 'manual' ? 'refreshFeed' : 'setupAutoRefresh', bindings);
-    if (mode === 'automatic') run(feeds);
-    const refresh = mode === 'manual' ? () => run('a', 'A') : () => callback();
-    await refresh();
-    assert.equal(feeds[0].state, 'error');
-    assert.equal(feeds[0].errorMessage, 'New timeout');
-    assert.equal(feeds[0].lastUpdated, 'previous');
-    fail = false;
-    await refresh();
-    assert.equal(feeds[0].state, 'available');
-    assert.equal(feeds[0].errorMessage, undefined);
-    assert.equal(feeds[0].lastUpdated, 'new');
-    assert.equal(feeds[1].state, 'disabled');
-  });
-}

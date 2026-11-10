@@ -8,20 +8,12 @@ import type {
   FeedFilter,
   FilterOperator,
   NotionPropertyType,
-  PropertySummary
+  PropertySummary,
+  SchedulerStatus,
+  SyncLog
 } from "@/lib/types";
 
-type SyncLog = {
-  id: string;
-  feedName: string;
-  time: string;
-  status: "success" | "error";
-  eventCount?: number;
-  message?: string;
-};
-
 const refreshRates = [
-  { label: "1 minute", value: 60 },
   { label: "5 minutes", value: 300 },
   { label: "15 minutes", value: 900 },
   { label: "30 minutes", value: 1800 },
@@ -63,12 +55,6 @@ function normalizeFilterValue(operator: FilterOperator, type?: NotionPropertyTyp
   return "";
 }
 
-function stateLabel(state: CalendarFeed["state"]) {
-  if (state === "available") return "Available";
-  if (state === "disabled") return "Disabled";
-  return "Error";
-}
-
 function stateClass(state: CalendarFeed["state"]) {
   if (state === "available") return "status-available";
   if (state === "disabled") return "status-disabled";
@@ -106,7 +92,9 @@ export default function Home() {
   const [lastRefreshTime, setLastRefreshTime] = useState<string | null>(null);
   const [syncLogs, setSyncLogs] = useState<SyncLog[]>([]);
   const [now, setNow] = useState("");
-  const autoRefreshTimers = useRef<Map<string, ReturnType<typeof setInterval>>>(new Map());
+  const statusRequest = useRef(false);
+  const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
+  const [statusError, setStatusError] = useState("");
 
   useEffect(() => {
     const initialTime = new Date().toISOString();
@@ -118,9 +106,10 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    return () => {
-      autoRefreshTimers.current.forEach((timer) => clearInterval(timer));
-    };
+    const timer = setInterval(() => { void loadSyncStatus().catch(() => setStatusError("無法取得最新同步狀態，畫面可能不是最新資料。")); }, 15000);
+    const onVisible = () => { if (document.visibilityState === "visible") void loadSyncStatus().catch(() => {}); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, []);
 
   const propertyByName = useMemo(
@@ -133,20 +122,6 @@ export default function Home() {
   const optionalProperties = properties.filter((property) => property.type !== "date");
   const activeFeeds = feeds.filter((feed) => !feed.disabled);
 
-  function addSyncLog(feedName: string, status: "success" | "error", eventCount?: number, message?: string) {
-    setSyncLogs((current) => [
-      {
-        id: Math.random().toString(36).slice(2),
-        feedName,
-        time: new Date().toISOString(),
-        status,
-        eventCount,
-        message
-      },
-      ...current
-    ].slice(0, 30));
-  }
-
   async function api<T>(url: string, init?: RequestInit): Promise<T> {
     const response = await fetch(url, init);
     const payload = await response.json().catch(() => ({}));
@@ -154,55 +129,27 @@ export default function Home() {
     return payload as T;
   }
 
-  function setupAutoRefresh(feedList: CalendarFeed[]) {
-    autoRefreshTimers.current.forEach((timer) => clearInterval(timer));
-    autoRefreshTimers.current.clear();
-
-    feedList.forEach((feed) => {
-      if (feed.disabled) return;
-
-      const timer = setInterval(async () => {
-        try {
-          const payload = await api<{ ok: boolean; lastUpdated: string; eventCount: number }>(
-            `/api/feeds/${feed.id}/refresh`,
-            { method: "POST" }
-          );
-          setFeeds((current) =>
-            current.map((item) =>
-              item.id === feed.id
-                ? { ...item, state: "available", errorMessage: undefined, lastUpdated: payload.lastUpdated }
-                : item
-            )
-          );
-          setLastRefreshTime(payload.lastUpdated);
-          addSyncLog(feed.name, "success", payload.eventCount);
-        } catch (e) {
-          const message = e instanceof Error ? e.message : "Auto refresh failed.";
-          setFeeds((current) =>
-            current.map((item) =>
-              item.id === feed.id ? { ...item, state: "error", errorMessage: message } : item
-            )
-          );
-          addSyncLog(feed.name, "error", undefined, message);
-        }
-      }, feed.refreshRate * 1000);
-
-      autoRefreshTimers.current.set(feed.id, timer);
-    });
+  async function loadSyncStatus() {
+    if (statusRequest.current) return;
+    statusRequest.current = true;
+    try {
+      const payload = await api<{ feeds: CalendarFeed[]; logs: SyncLog[]; scheduler: SchedulerStatus | null }>("/api/feeds", { cache: "no-store" });
+      setFeeds(payload.feeds);
+      setSyncLogs(payload.logs);
+      setScheduler(payload.scheduler);
+      setStatusError("");
+      const times = payload.feeds.map(feed => feed.lastUpdated).filter((value): value is string => Boolean(value));
+      setLastRefreshTime(times.sort().at(-1) ?? null);
+    } finally { statusRequest.current = false; }
   }
 
   async function loadInitialData() {
     setLoading(true);
     setError("");
     try {
-      const [databasePayload, feedPayload] = await Promise.all([
-        api<{ databases: DatabaseSummary[] }>("/api/notion/databases"),
-        api<{ feeds: CalendarFeed[] }>("/api/feeds")
-      ]);
+      await loadSyncStatus();
+      const databasePayload = await api<{ databases: DatabaseSummary[] }>("/api/notion/databases");
       setDatabases(databasePayload.databases);
-      setFeeds(feedPayload.feeds);
-      setLastRefreshTime(new Date().toISOString());
-      setupAutoRefresh(feedPayload.feeds);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load data.");
     } finally {
@@ -328,7 +275,6 @@ export default function Home() {
         ? feeds.map((feed) => (feed.id === editingId ? payload.feed : feed))
         : [payload.feed, ...feeds];
       setFeeds(nextFeeds);
-      setupAutoRefresh(nextFeeds);
       setNotice("Calendar feed saved.");
       setEditingId(null);
       setForm(emptyForm);
@@ -367,13 +313,7 @@ export default function Home() {
       await api(`/api/feeds/${feedId}`, { method: "DELETE" });
       const nextFeeds = feeds.filter((feed) => feed.id !== feedId);
       setFeeds(nextFeeds);
-      setupAutoRefresh(nextFeeds);
 
-      const timer = autoRefreshTimers.current.get(feedId);
-      if (timer) {
-        clearInterval(timer);
-        autoRefreshTimers.current.delete(feedId);
-      }
 
       if (editingId === feedId) {
         setEditingId(null);
@@ -387,7 +327,7 @@ export default function Home() {
     }
   }
 
-  async function refreshFeed(feedId: string, feedName: string) {
+  async function refreshFeed(feedId: string, _feedName: string) {
     setRefreshingIds((current) => new Set([...current, feedId]));
     setError("");
     try {
@@ -403,7 +343,7 @@ export default function Home() {
         )
       );
       setLastRefreshTime(payload.lastUpdated);
-      addSyncLog(feedName, "success", payload.eventCount);
+
       setNotice("Synced successfully.");
     } catch (e) {
       const message = e instanceof Error ? e.message : "Refresh failed.";
@@ -412,9 +352,10 @@ export default function Home() {
           feed.id === feedId ? { ...feed, state: "error", errorMessage: message } : feed
         )
       );
-      addSyncLog(feedName, "error", undefined, message);
+
       setError(message);
     } finally {
+      await loadSyncStatus().catch(() => setStatusError("無法取得最新同步狀態。"));
       setRefreshingIds((current) => {
         const next = new Set(current);
         next.delete(feedId);
@@ -540,7 +481,7 @@ export default function Home() {
               </div>
 
               <div className="field">
-                <label className="label" htmlFor="refresh-rate">Auto Sync Rate</label>
+                <label className="label" htmlFor="refresh-rate">背景同步間隔</label>
                 <select id="refresh-rate" className="select" value={form.refreshRate} onChange={(event) => updateForm("refreshRate", Number(event.target.value))}>
                   {refreshRates.map((rate) => (
                     <option key={rate.value} value={rate.value}>{rate.label}</option>
@@ -719,10 +660,16 @@ export default function Home() {
         </section>
 
         <section id="calendars" className="panel">
+          <div className="panel-body">
+            <div className="hint">背景排程最近完成：{formatTime(scheduler?.lastFinishedAt)}</div>
+            {(!scheduler?.lastFinishedAt || (now && Date.parse(now) - Date.parse(scheduler.lastFinishedAt) > 7 * 60000)) && <div className="alert alert-warning">{scheduler?.lastStartedAt ? "背景排程更新延遲，正在執行或需要檢查排程服務。" : "背景排程尚未完成首次執行，請確認排程服務已啟用。"}</div>}
+            {scheduler?.errorMessage && <div className="alert alert-warning">{scheduler.errorMessage}</div>}
+            {statusError && <div className="alert alert-warning">{statusError}</div>}
+          </div>
           <div className="panel-header">
             <div>
               <h2 className="panel-title">My Calendars</h2>
-              <div className="panel-subtitle">管理已建立的 ICS feed URL。</div>
+              <div className="panel-subtitle">伺服器背景同步；此畫面每 15 秒讀取狀態。手機依訂閱設定更新。</div>
             </div>
           </div>
 
@@ -736,7 +683,7 @@ export default function Home() {
                       <th>State</th>
                       <th>Notion Database</th>
                       <th>Calendar URL</th>
-                      <th>Last Updated</th>
+                      <th>最後成功 / 下次預計</th>
                       <th>Actions</th>
                     </tr>
                   </thead>
@@ -744,6 +691,7 @@ export default function Home() {
                     {feeds.map((feed) => {
                       const database = databases.find((item) => item.id === feed.databaseId);
                       const isRefreshing = refreshingIds.has(feed.id);
+                      const delayed = !feed.disabled && (!feed.lastUpdated || Date.parse(now) > Date.parse(feed.lastUpdated) + feed.refreshRate * 1000 + 60000);
 
                       return (
                         <tr key={feed.id}>
@@ -752,7 +700,7 @@ export default function Home() {
                             {feed.errorMessage && <div className="hint">{feed.errorMessage}</div>}
                           </td>
                           <td>
-                            <span className={`status-badge ${stateClass(feed.state)}`}>{stateLabel(feed.state)}</span>
+                            <span className={`status-badge ${delayed && feed.state !== "error" ? "status-error" : stateClass(feed.state)}`}>{feed.disabled ? "Disabled" : !feed.lastUpdated ? "等待首次同步" : feed.state === "error" ? "同步失敗" : delayed ? "更新延遲" : "已同步"}</span>
                           </td>
                           <td>{database?.title ?? feed.databaseId}</td>
                           <td>
@@ -766,7 +714,7 @@ export default function Home() {
                               </div>
                             )}
                           </td>
-                          <td>{feed.lastUpdated ? formatTime(feed.lastUpdated) : "Never"}</td>
+                          <td><div>{feed.lastUpdated ? formatTime(feed.lastUpdated) : "尚未成功"}</div>{!feed.disabled && <div className="hint">下次：{feed.nextSyncAt ? formatTime(feed.nextSyncAt) : "等待排程"}</div>}{feed.lastAttemptAt && <div className="hint">最近嘗試：{formatTime(feed.lastAttemptAt)}</div>}</td>
                           <td>
                             <div className="toolbar">
                               <button className="btn" onClick={() => refreshFeed(feed.id, feed.name)} disabled={isRefreshing}>
@@ -793,7 +741,7 @@ export default function Home() {
           <div className="panel-header">
             <div>
               <h2 className="panel-title">Activity</h2>
-              <div className="panel-subtitle">最近 30 筆手動或自動同步紀錄。</div>
+              <div className="panel-subtitle">最近 30 筆伺服器同步紀錄，重新整理後仍保留。</div>
             </div>
           </div>
 
@@ -803,7 +751,7 @@ export default function Home() {
                 {syncLogs.map((log) => (
                   <div key={log.id} className="activity-row">
                     <div className="mono">{formatTime(log.time)}</div>
-                    <div>{log.feedName}</div>
+                    <div>{log.feedName}<div className="hint">{log.source === "scheduled" ? "背景排程" : log.source === "manual" ? "手動同步" : "首次訂閱"}</div></div>
                     <span className={`status-badge ${log.status === "success" ? "status-available" : "status-error"}`}>
                       {log.status === "success" ? "Synced" : "Error"}
                     </span>

@@ -2,10 +2,12 @@ import { AppError, toErrorResponse } from "@/lib/env";
 import { validateFeedSettings } from "@/lib/notion";
 import { createFeed, readFeeds } from "@/lib/store";
 import type { CalendarFeedInput } from "@/lib/types";
+import { feedWithSyncState } from "@/lib/sync";
+import { readSchedulerStatus, readSyncLogs, readSnapshotMetas } from "@/lib/sync-store";
 
 export const dynamic = "force-dynamic";
 
-const REFRESH_RATES = new Set([60, 300, 900, 1800, 3600]);
+const REFRESH_RATES = new Set([300, 900, 1800, 3600]);
 
 function parseFeedInput(body: Partial<CalendarFeedInput>): CalendarFeedInput {
   if (!body.name?.trim()) {
@@ -46,7 +48,14 @@ function parseFeedInput(body: Partial<CalendarFeedInput>): CalendarFeedInput {
 
 export async function GET() {
   try {
-    return Response.json({ feeds: await readFeeds() });
+    const [feeds, logs, scheduler] = await Promise.all([
+      readFeeds().then(async feeds => {
+        const metas = await readSnapshotMetas(feeds.map(feed => feed.id));
+        return Promise.all(feeds.map((feed, index) => feedWithSyncState(feed, metas[index])));
+      }),
+      readSyncLogs(), readSchedulerStatus()
+    ]);
+    return Response.json({ feeds, logs, scheduler }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return toErrorResponse(error);
   }

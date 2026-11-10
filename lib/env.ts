@@ -24,6 +24,7 @@ export function requireNotionToken() {
 
 export class AppError extends Error {
   status: number;
+  retryAfterMs?: number;
 
   constructor(message: string, status = 500) {
     super(message);

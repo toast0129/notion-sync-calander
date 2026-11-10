@@ -5,7 +5,7 @@ import type { CalendarFeedInput } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
-const REFRESH_RATES = new Set([60, 300, 900, 1800, 3600]);
+const REFRESH_RATES = new Set([300, 900, 1800, 3600]);
 
 function parseFeedInput(body: Partial<CalendarFeedInput>): CalendarFeedInput {
   if (!body.name?.trim()) {

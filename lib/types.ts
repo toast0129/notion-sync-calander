@@ -51,8 +51,38 @@ export type CalendarFeed = CalendarFeedInput & {
   errorMessage?: string;
   calendarUrl: string;
   lastUpdated?: string;
+  lastAttemptAt?: string;
+  nextSyncAt?: string;
+  eventCount?: number;
+  syncDelayed?: boolean;
   createdAt: string;
   updatedAt: string;
+};
+
+export type FeedSnapshot = {
+  version: string;
+  calendar?: string;
+  eventCount?: number;
+  lastSuccessAt?: string;
+  lastAttemptAt: string;
+  nextSyncAt: string;
+  errorMessage?: string;
+};
+
+export type SyncLog = {
+  id: string;
+  feedName: string;
+  time: string;
+  status: "success" | "error";
+  source: "scheduled" | "manual" | "subscription";
+  eventCount?: number;
+  message?: string;
+};
+
+export type SchedulerStatus = {
+  lastStartedAt?: string;
+  lastFinishedAt?: string;
+  errorMessage?: string;
 };
 
 export type DatabaseSummary = {

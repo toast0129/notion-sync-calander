@@ -1,5 +1,7 @@
 # Notion Calendar Feed
 
+背景同步與部署設定見 [docs/background-sync.md](docs/background-sync.md)。網站端使用伺服器排程，每五分鐘檢查更新，並保存上次成功的 ICS；設定 QStash 後才會啟用背景執行。
+
 這是一個 Next.js Web App，用來把 Notion Database 轉成可被 Google Calendar / Apple Calendar 訂閱的 ICS 行事曆 feed。另有 `Email to Notion` 模組，可先用 webhook 把 email JSON 寫入 Notion database。
 
 ## 安裝與啟動

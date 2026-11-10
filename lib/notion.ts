@@ -48,7 +48,7 @@ type NotionDatabase = {
   properties: Record<string, NotionProperty>;
 };
 
-async function notionRequest<T>(path: string, init?: RequestInit): Promise<T> {
+async function notionRequestOnce<T>(path: string, init?: RequestInit): Promise<T> {
   const token = requireNotionToken();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
@@ -79,7 +79,11 @@ async function notionRequest<T>(path: string, init?: RequestInit): Promise<T> {
         throw new AppError("No access to database. Share it with your Notion integration.", response.status);
       }
 
-      throw new AppError(data.message || "Notion API request failed.", response.status);
+      const error = new AppError(data.message || "Notion API request failed.", response.status);
+      const retryAfter = response.headers.get("retry-after");
+      if (retryAfter) error.retryAfterMs = /^\d+(\.\d+)?$/.test(retryAfter)
+        ? Number(retryAfter) * 1000 : Math.max(0, Date.parse(retryAfter) - Date.now());
+      throw error;
     }
 
     return data as T;
@@ -95,6 +99,21 @@ async function notionRequest<T>(path: string, init?: RequestInit): Promise<T> {
     throw new AppError("Unable to reach Notion API.", 502);
   } finally {
     clearTimeout(timeout);
+  }
+}
+
+async function notionRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const readOnly = !init?.method || init.method === "GET" || path === "/search" || path.endsWith("/query");
+  for (let attempt = 0; ; attempt++) {
+    try { return await notionRequestOnce<T>(path, init); }
+    catch (error) {
+      const transient = error instanceof AppError && (error.status === 429 || error.status >= 500);
+      if (!readOnly || !transient || attempt >= 2) throw error;
+      const delay = Math.max(1000 * 2 ** attempt, error.retryAfterMs ?? 0);
+      // Do not hold the sync lease for a long server-requested cooldown.
+      if (delay > 10000) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
   }
 }
 
@@ -163,8 +182,8 @@ export async function getDatabaseProperties(databaseId: string): Promise<Propert
     }));
 }
 
-export async function validateFeedSettings(feed: CalendarFeed | Omit<CalendarFeed, "id" | "state" | "calendarUrl" | "createdAt" | "updatedAt">) {
-  const properties = await getDatabaseProperties(feed.databaseId);
+export async function validateFeedSettings(feed: CalendarFeed | Omit<CalendarFeed, "id" | "state" | "calendarUrl" | "createdAt" | "updatedAt">, knownProperties?: PropertySummary[]) {
+  const properties = knownProperties ?? await getDatabaseProperties(feed.databaseId);
   const byName = new Map(properties.map((property) => [property.name, property]));
   const dateProperty = byName.get(feed.dateProperty);
   const titleProperty = byName.get(feed.titleProperty);
@@ -526,11 +545,12 @@ export async function createNotionPageFromEmail(config: EmailToNotionConfig, mes
   return page;
 }
 
-async function queryDatabasePages(databaseId: string): Promise<NotionPage[]> {
+export async function queryDatabasePages(databaseId: string, deadline = Number.POSITIVE_INFINITY): Promise<NotionPage[]> {
   const pages: NotionPage[] = [];
   let startCursor: string | undefined;
 
   do {
+    if (Date.now() > deadline) throw new AppError("Sync time limit reached; keeping the last successful calendar.", 504);
     const data = await notionRequest<{
       results: NotionPage[];
       has_more: boolean;
@@ -734,8 +754,8 @@ function pageToEvent(page: NotionPage, feed: CalendarFeed): NotionPageEvent | nu
   };
 }
 
-export async function getFeedEvents(feed: CalendarFeed) {
-  const pages = await queryDatabasePages(feed.databaseId);
+export async function getFeedEvents(feed: CalendarFeed, knownPages?: NotionPage[]) {
+  const pages = knownPages ?? await queryDatabasePages(feed.databaseId);
   const matchesFilters = (page: NotionPage) => {
     if (feed.filters.length === 0) {
       return true;
