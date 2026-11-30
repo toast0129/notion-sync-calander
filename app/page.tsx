@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import SettingsBackupPanel, { FeedSettingsDetails } from "./settings-backup-panel";
+import { createSettingsBackup, readBrowserBackup, saveBrowserBackup, type SettingsBackup } from "@/lib/settings-backup";
 import type {
   CalendarFeed,
   CalendarFeedInput,
@@ -96,11 +98,23 @@ export default function Home() {
   const quotaBlocked = useRef(false);
   const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
   const [statusError, setStatusError] = useState("");
+  const [settingsBackup, setSettingsBackup] = useState<SettingsBackup | null>(null);
+  const [previousBackup, setPreviousBackup] = useState<SettingsBackup | null>(null);
+  const backupRef = useRef<SettingsBackup | null>(null);
+  const [backupError, setBackupError] = useState("");
+  const [backupMode, setBackupMode] = useState(false);
+  const [serverAvailable, setServerAvailable] = useState(false);
 
   useEffect(() => {
     const initialTime = new Date().toISOString();
     setPageLoadTime(initialTime);
     setNow(initialTime);
+    try {
+      const backup = readBrowserBackup(window.localStorage, window.location.origin);
+      backupRef.current = backup;
+      setSettingsBackup(backup);
+      setPreviousBackup(readBrowserBackup(window.localStorage, window.location.origin, true));
+    } catch { setBackupError("無法讀取瀏覽器備份。成功載入網站後，可下載 JSON 檔案另外保存。"); }
 
     const timer = setInterval(() => setNow(new Date().toISOString()), 1000);
     return () => clearInterval(timer);
@@ -124,6 +138,21 @@ export default function Home() {
   const optionalProperties = properties.filter((property) => property.type !== "date");
   const activeFeeds = feeds.filter((feed) => !feed.disabled);
 
+  function backupSettings(records: CalendarFeed[]) {
+    try {
+      const fresh = createSettingsBackup(records, window.location.origin);
+      backupRef.current = fresh;
+      setSettingsBackup(fresh);
+      try {
+        const saved = saveBrowserBackup(window.localStorage, fresh);
+        backupRef.current = saved;
+        setSettingsBackup(saved);
+        setPreviousBackup(readBrowserBackup(window.localStorage, window.location.origin, true));
+        setBackupError("");
+      } catch { setBackupError("瀏覽器無法儲存自動備份，請按「下載設定備份」另外保存。目前副本只保留在這個分頁。"); }
+    } catch { setBackupError("本次設定無法建立備份，請重新載入後再試。原備份仍保留。"); }
+  }
+
   async function api<T>(url: string, init?: RequestInit): Promise<T> {
     const response = await fetch(url, init);
     const payload = await response.json().catch(() => ({}));
@@ -145,9 +174,18 @@ export default function Home() {
       setFeeds(payload.feeds);
       setSyncLogs(payload.logs);
       setScheduler(payload.scheduler);
+      setServerAvailable(true);
+      setBackupMode(false);
+      backupSettings(payload.feeds);
       setStatusError("");
       const times = payload.feeds.map(feed => feed.lastUpdated).filter((value): value is string => Boolean(value));
       setLastRefreshTime(times.sort().at(-1) ?? null);
+    } catch (error) {
+      setServerAvailable(false);
+      setBackupMode(Boolean(backupRef.current));
+      if (backupRef.current) setFeeds(backupRef.current.feeds);
+      setStatusError(error instanceof Error ? error.message : "無法取得最新同步狀態。");
+      throw error;
     } finally { statusRequest.current = false; }
   }
 
@@ -268,6 +306,7 @@ export default function Home() {
   }
 
   async function saveFeed() {
+    if (!serverAvailable || backupMode) return;
     setLoading(true);
     setError("");
     setNotice("");
@@ -284,6 +323,7 @@ export default function Home() {
         ? feeds.map((feed) => (feed.id === editingId ? payload.feed : feed))
         : [payload.feed, ...feeds];
       setFeeds(nextFeeds);
+      backupSettings(nextFeeds);
       setNotice("Calendar feed saved.");
       setEditingId(null);
       setForm(emptyForm);
@@ -296,6 +336,7 @@ export default function Home() {
   }
 
   async function editFeed(feed: CalendarFeed) {
+    if (!serverAvailable || backupMode) return;
     setEditingId(feed.id);
     setForm({
       name: feed.name,
@@ -314,6 +355,7 @@ export default function Home() {
   }
 
   async function deleteFeed(feedId: string) {
+    if (!serverAvailable || backupMode) return;
     if (!window.confirm("Delete this calendar feed?")) return;
 
     setLoading(true);
@@ -322,6 +364,7 @@ export default function Home() {
       await api(`/api/feeds/${feedId}`, { method: "DELETE" });
       const nextFeeds = feeds.filter((feed) => feed.id !== feedId);
       setFeeds(nextFeeds);
+      backupSettings(nextFeeds);
 
 
       if (editingId === feedId) {
@@ -337,6 +380,7 @@ export default function Home() {
   }
 
   async function refreshFeed(feedId: string, _feedName: string) {
+    if (!serverAvailable || backupMode) return;
     setRefreshingIds((current) => new Set([...current, feedId]));
     setError("");
     try {
@@ -433,7 +477,7 @@ export default function Home() {
           </div>
           <div className="toolbar">
             <button className="btn" onClick={loadInitialData} disabled={loading}>Reload</button>
-            <button className="btn btn-primary" onClick={startNewFeed}>New Calendar Feed</button>
+            <button className="btn btn-primary" onClick={startNewFeed} disabled={!serverAvailable || backupMode}>New Calendar Feed</button>
           </div>
         </header>
 
@@ -462,6 +506,8 @@ export default function Home() {
 
         {error && <div className="alert alert-error">{error}</div>}
         {notice && <div className="alert alert-success">{notice}</div>}
+
+        <SettingsBackupPanel backup={settingsBackup} previous={previousBackup} backupError={backupError} backupMode={backupMode} serverAvailable={serverAvailable} onRestored={loadInitialData} />
 
         <section id="settings" className="panel">
           <div className="panel-header">
@@ -660,7 +706,7 @@ export default function Home() {
               </label>
               <div className="toolbar">
                 {editingId && <button className="btn" onClick={() => { setEditingId(null); setForm(emptyForm); setProperties([]); }}>Cancel</button>}
-                <button className="btn btn-primary" onClick={saveFeed} disabled={loading || propertiesLoading}>
+                <button className="btn btn-primary" onClick={saveFeed} disabled={loading || propertiesLoading || !serverAvailable || backupMode}>
                   {loading ? "Saving" : "Save Calendar Feed"}
                 </button>
               </div>
@@ -669,7 +715,7 @@ export default function Home() {
         </section>
 
         <section id="calendars" className="panel">
-          <div className="panel-body">
+          <div className="panel-body" hidden={backupMode}>
             <div className="hint">背景排程最近完成：{formatTime(scheduler?.lastFinishedAt)}</div>
             {(!scheduler?.lastFinishedAt || (now && Date.parse(now) - Date.parse(scheduler.lastFinishedAt) > 7 * 60000)) && <div className="alert alert-warning">{scheduler?.lastStartedAt ? "背景排程更新延遲，正在執行或需要檢查排程服務。" : "背景排程尚未完成首次執行，請確認排程服務已啟用。"}</div>}
             {scheduler?.errorMessage && <div className="alert alert-warning">{scheduler.errorMessage}</div>}
@@ -706,10 +752,11 @@ export default function Home() {
                         <tr key={feed.id}>
                           <td>
                             <strong>{feed.name}</strong>
+                            <FeedSettingsDetails feed={feed} />
                             {feed.errorMessage && <div className="hint">{feed.errorMessage}</div>}
                           </td>
                           <td>
-                            <span className={`status-badge ${delayed && feed.state !== "error" ? "status-error" : stateClass(feed.state)}`}>{feed.disabled ? "Disabled" : !feed.lastUpdated ? "等待首次同步" : feed.state === "error" ? "同步失敗" : delayed ? "更新延遲" : "已同步"}</span>
+                            <span className={`status-badge ${delayed && feed.state !== "error" ? "status-error" : stateClass(feed.state)}`}>{backupMode ? "設定備份" : feed.disabled ? "Disabled" : !feed.lastUpdated ? "等待首次同步" : feed.state === "error" ? "同步失敗" : delayed ? "更新延遲" : "已同步"}</span>
                           </td>
                           <td>{database?.title ?? feed.databaseId}</td>
                           <td>
@@ -726,12 +773,12 @@ export default function Home() {
                           <td><div>{feed.lastUpdated ? formatTime(feed.lastUpdated) : "尚未成功"}</div>{!feed.disabled && <div className="hint">下次：{feed.nextSyncAt ? formatTime(feed.nextSyncAt) : "等待排程"}</div>}{feed.lastAttemptAt && <div className="hint">最近嘗試：{formatTime(feed.lastAttemptAt)}</div>}</td>
                           <td>
                             <div className="toolbar">
-                              <button className="btn" onClick={() => refreshFeed(feed.id, feed.name)} disabled={isRefreshing}>
+                              <button className="btn" onClick={() => refreshFeed(feed.id, feed.name)} disabled={isRefreshing || !serverAvailable || backupMode}>
                                 <span className={isRefreshing ? "spin" : ""}>R</span>
                                 {isRefreshing ? "Syncing" : "Sync"}
                               </button>
-                              <button className="btn" onClick={() => editFeed(feed)}>Edit</button>
-                              <button className="btn btn-danger" onClick={() => deleteFeed(feed.id)}>Delete</button>
+                              <button className="btn" onClick={() => editFeed(feed)} disabled={!serverAvailable || backupMode}>Edit</button>
+                              <button className="btn btn-danger" onClick={() => deleteFeed(feed.id)} disabled={!serverAvailable || backupMode}>Delete</button>
                             </div>
                           </td>
                         </tr>

@@ -1,6 +1,6 @@
 import { randomUUID } from "crypto";
 import { AppError, getBaseUrl } from "./env";
-import { useD1, d1RequireConfig, d1WriteConfig } from "./d1";
+import { useD1, d1Query, d1RequireConfig, d1WriteConfig } from "./d1";
 import type { CalendarFeed, CalendarFeedInput, EmailToNotionConfig } from "./types";
 
 const KV_KEY = "feeds";
@@ -39,7 +39,8 @@ async function localReadFeeds(): Promise<CalendarFeed[]> {
   try {
     const raw = await readFile(dataFile, "utf8");
     return JSON.parse(raw) as CalendarFeed[];
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     await writeFile(dataFile, "[]", "utf8");
     return [];
   }
@@ -110,6 +111,28 @@ export async function writeFeeds(feeds: CalendarFeed[]): Promise<void> {
   if (process.env.STORAGE_READ_ONLY === "true") throw new AppError("資料搬移中，暫停修改設定，請稍後再試。", 503);
   if (useD1()) return d1WriteConfig(KV_KEY, feeds);
   return useKv() ? kvWriteFeeds(feeds) : localWriteFeeds(feeds);
+}
+
+// Restore uses a conditional write so a concurrent settings change is not lost.
+export async function writeFeedsIfUnchanged(expected: CalendarFeed[], feeds: CalendarFeed[]): Promise<boolean> {
+  if (process.env.STORAGE_READ_ONLY === "true") throw new AppError("資料搬移中，暫停修改設定，請稍後再試。", 503);
+  if (useD1()) {
+    await d1RequireConfig(KV_KEY);
+    const [result] = await d1Query([{
+      sql: "UPDATE app_kv SET value = ? WHERE key = ? AND value = ? RETURNING key",
+      params: [JSON.stringify(feeds), KV_KEY, JSON.stringify(expected)]
+    }]);
+    return result.results?.length === 1;
+  }
+  if (useKv()) {
+    const { Redis } = await import("@upstash/redis");
+    const redis = new Redis({ url: process.env.UPSTASH_REDIS_REST_KV_REST_API_URL!, token: process.env.UPSTASH_REDIS_REST_KV_REST_API_TOKEN! });
+    return Number(await redis.eval("local old = redis.call('get', KEYS[1]); if (old or '[]') ~= ARGV[1] then return 0 end; redis.call('set', KEYS[1], ARGV[2]); return 1", [KV_KEY], [JSON.stringify(expected), JSON.stringify(feeds)])) === 1;
+  }
+  if (process.env.VERCEL) throw new AppError("Persistent storage is not configured.", 503);
+  if (JSON.stringify(await localReadFeeds()) !== JSON.stringify(expected)) return false;
+  await localWriteFeeds(feeds);
+  return true;
 }
 
 export async function createFeed(input: CalendarFeedInput) {

@@ -50,6 +50,11 @@ test('D1 migration preserves subscription IDs, email mappings and rejects empty 
   await d1.importD1Backup(backup());
   assert.equal((await store.readFeeds())[0].id, 'old-id');
   assert.equal((await store.readEmailToNotionConfig()).databaseId, 'mail-db');
+  const expected = await store.readFeeds();
+  const changed = [{ ...expected[0], name: 'New setting' }];
+  assert.equal(await store.writeFeedsIfUnchanged(expected, changed), true);
+  assert.equal(await store.writeFeedsIfUnchanged(expected, []), false);
+  assert.equal((await store.readFeeds())[0].name, 'New setting');
   await assert.rejects(() => d1.importD1Backup(backup()), /refusing to overwrite/);
   db.close();
 });

@@ -743,6 +743,18 @@ a {
   }
 }
 
+.backup-details { margin-top: 8px; font-size: 13px; min-width: 180px; white-space: normal; }
+.backup-details summary { cursor: pointer; text-decoration: underline; }
+.backup-details dl { margin: 12px 0; }
+.backup-details dt { font-weight: 700; margin-top: 8px; }
+.backup-details dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+.backup-details ul { margin: 0; padding-left: 18px; }
+.backup-file-label { position: relative; cursor: pointer; }
+.backup-file-label input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.backup-file-label:focus-within { outline: 2px solid currentColor; outline-offset: 3px; }
+.backup-preview { border-top: 1px solid currentColor; margin-top: 24px; padding-top: 16px; overflow-wrap: anywhere; }
+.backup-preview-feed { border-bottom: 1px solid #ccc; padding: 16px 0; }
+
 @media (max-width: 760px) {
   .sidebar {
     position: static;

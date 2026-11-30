@@ -4,6 +4,8 @@
 
 免費 D1 儲存與安全搬移步驟見 [docs/d1-migration.md](docs/d1-migration.md)。搬移驗證完成後才切換 backend，保留原訂閱網址。
 
+瀏覽器自動備份與 JSON 匯出／還原操作見 [docs/settings-backup.md](docs/settings-backup.md)。資料庫暫時無法讀取時，可查看此瀏覽器先前保存的行事曆設定。
+
 這是一個 Next.js Web App，用來把 Notion Database 轉成可被 Google Calendar / Apple Calendar 訂閱的 ICS 行事曆 feed。另有 `Email to Notion` 模組，可先用 webhook 把 email JSON 寫入 Notion database。
 
 ## 安裝與啟動
