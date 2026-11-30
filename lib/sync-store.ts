@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { gzipSync, gunzipSync } from "zlib";
 import { mkdir, readFile, writeFile, rename } from "fs/promises";
 import path from "path";
 import { Redis } from "@upstash/redis";
@@ -35,7 +36,18 @@ async function write(key: string, value: unknown) {
   await rename(temporary, file);
 }
 
-export const readSnapshot = (id: string) => read<FeedSnapshot>(`feed-${id}`);
+type StoredSnapshot = Omit<FeedSnapshot, "calendar"> & { calendar?: string; calendarGzip?: string };
+function packSnapshot(value: FeedSnapshot): StoredSnapshot {
+  const { calendar, ...meta } = value;
+  return calendar === undefined ? meta : { ...meta, calendarGzip: gzipSync(Buffer.from(calendar, "utf8")).toString("base64") };
+}
+export async function readSnapshot(id: string): Promise<FeedSnapshot | null> {
+  const stored = await read<StoredSnapshot>(`feed-${id}`);
+  if (!stored) return null;
+  const { calendarGzip, ...snapshot } = stored;
+  // Existing uncompressed records remain readable during rollout.
+  return calendarGzip ? { ...snapshot, calendar: gunzipSync(Buffer.from(calendarGzip, "base64")).toString("utf8") } : snapshot;
+}
 export const readSnapshotMeta = (id: string) => read<Omit<FeedSnapshot, "calendar">>(`meta-${id}`);
 export async function readSnapshotMetas(ids: string[]) {
   if (!ids.length) return [];
@@ -45,16 +57,32 @@ export async function readSnapshotMetas(ids: string[]) {
     : Promise.all(ids.map(readSnapshotMeta));
 }
 export async function writeSnapshot(id: string, value: FeedSnapshot) {
-  const { calendar: _calendar, ...meta } = value;
+  await writeSyncBatch([{ id, snapshot: value }], []);
+}
+
+export async function writeSyncBatch(entries: Array<{ id: string; snapshot: FeedSnapshot }>, logs: SyncLog[]) {
+  if (!entries.length && !logs.length) return;
   const redis = syncRedis();
   if (redis) {
+    const values: Record<string, unknown> = {};
+    for (const { id, snapshot } of entries) {
+      const { calendar: _calendar, ...meta } = snapshot;
+      values[`calendar-sync:feed-${id}`] = packSnapshot(snapshot);
+      values[`calendar-sync:meta-${id}`] = meta;
+    }
+    if (!logs.length) { if (entries.length) await redis.mset(values); return; }
     const transaction = redis.multi();
-    transaction.set(`calendar-sync:feed-${id}`, value);
-    transaction.set(`calendar-sync:meta-${id}`, meta);
+    if (entries.length) transaction.mset(values);
+    transaction.lpush("calendar-sync:logs", ...logs);
+    transaction.ltrim("calendar-sync:logs", 0, 99);
     await transaction.exec();
   } else {
-    await write(`feed-${id}`, value);
-    await write(`meta-${id}`, meta);
+    for (const { id, snapshot } of entries) {
+      const { calendar: _calendar, ...meta } = snapshot;
+      await write(`feed-${id}`, packSnapshot(snapshot));
+      await write(`meta-${id}`, meta);
+    }
+    if (logs.length) await write("logs", [...logs].reverse().concat((await read<SyncLog[]>("logs")) ?? []).slice(0, 100));
   }
 }
 export const readSchedulerStatus = () => read<SchedulerStatus>("scheduler");

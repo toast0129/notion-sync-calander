@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "crypto";
-import { AppError, toErrorResponse } from "@/lib/env";
+import { AppError, toErrorResponse, isStorageQuotaError } from "@/lib/env";
 import { syncFeeds } from "@/lib/sync";
 
 export const dynamic = "force-dynamic";
@@ -14,5 +14,10 @@ export async function POST(request: Request) {
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) throw new AppError("Unauthorized.", 401);
     const results = await syncFeeds("scheduled");
     return Response.json({ ok: results.every(result => result.ok), results }, { status: results.some(result => !result.ok) ? 503 : 200 });
-  } catch (error) { return toErrorResponse(error); }
+  } catch (error) {
+    // Acknowledge delivery to avoid retrying a hard monthly quota failure.
+    // The next regular scheduled delivery still checks whether service recovered.
+    if (isStorageQuotaError(error)) return Response.json({ ok: false, code: "STORAGE_QUOTA_EXCEEDED", retrySuppressed: true });
+    return toErrorResponse(error);
+  }
 }

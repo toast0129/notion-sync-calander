@@ -3,7 +3,7 @@ import { AppError } from "./env";
 import { buildCalendar } from "./ics";
 import { getDatabaseProperties, getFeedEvents, queryDatabasePages, validateFeedSettings } from "./notion";
 import { readFeeds } from "./store";
-import { acquireSyncLock, appendSyncLog, readSnapshot, readSnapshotMeta, readSnapshotMetas, writeSnapshot, readSchedulerStatus, writeSchedulerStatus } from "./sync-store";
+import { acquireSyncLock, readSnapshot, readSnapshotMeta, readSnapshotMetas, writeSyncBatch, readSchedulerStatus, writeSchedulerStatus } from "./sync-store";
 import type { CalendarFeed, FeedSnapshot, SyncLog } from "./types";
 
 export function feedVersion(feed: CalendarFeed) {
@@ -69,10 +69,11 @@ export async function syncFeeds(source: SyncLog["source"], onlyFeedId?: string) 
         pages = await queryDatabasePages(databaseId, deadline);
       } catch (error) { databaseError = error; }
       const currentFeeds = new Map((await readFeeds()).map(feed => [feed.id, feed]));
+      const pending: Array<{ id: string; snapshot: FeedSnapshot }> = [];
+      const logs: SyncLog[] = [];
       for (const feed of feeds) {
         if (Date.now() > started + 220000) throw new AppError("Sync time limit reached; unfinished calendars will retry next run.", 504);
         const version = feedVersion(feed);
-        const old = await matchingSnapshot(feed);
         let snapshot: FeedSnapshot;
         const attemptTime = new Date().toISOString();
         try {
@@ -85,6 +86,7 @@ export async function syncFeeds(source: SyncLog["source"], onlyFeedId?: string) 
             nextSyncAt: nextSyncTime(Date.now(), feed.refreshRate)
           };
         } catch (error) {
+          const old = await matchingSnapshot(feed);
           snapshot = {
             ...old, version, lastAttemptAt: attemptTime,
             nextSyncAt: nextSyncTime(Date.now(), 300),
@@ -93,14 +95,15 @@ export async function syncFeeds(source: SyncLog["source"], onlyFeedId?: string) 
         }
         const current = currentFeeds.get(feed.id);
         if (!current || current.disabled || feedVersion(current) !== version) continue;
-        await writeSnapshot(feed.id, snapshot);
-        await appendSyncLog({
+        pending.push({ id: feed.id, snapshot });
+        logs.push({
           id: randomUUID(), feedName: feed.name, time: attemptTime, source,
           status: snapshot.errorMessage ? "error" : "success",
           eventCount: snapshot.errorMessage ? undefined : snapshot.eventCount, message: snapshot.errorMessage
         });
         results.push({ feedId: feed.id, ok: !snapshot.errorMessage, error: snapshot.errorMessage });
       }
+      await writeSyncBatch(pending, logs);
     }
     if (source === "scheduled") await writeSchedulerStatus({
       lastStartedAt: new Date(started).toISOString(), lastFinishedAt: new Date().toISOString(),

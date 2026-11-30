@@ -4,7 +4,7 @@ The server runs the sync; keeping the website open is unnecessary. QStash sends
 an authenticated POST to `/api/sync` at `*/5 * * * *` (288 scheduled calls/day,
 plus retries). It checks due feeds, groups by Notion database, fetches each
 database's schema and pages once, then applies each feed's filters separately.
-The website polls saved status every 15 seconds and never starts a timer-based
+The website polls saved status every minute while visible and never starts a timer-based
 Notion sync. Manual Sync is still available.
 
 ## Production setup
@@ -42,6 +42,11 @@ updates of the entire configuration list when recording sync results. A global
 Redis lock with ownership-checked release prevents overlapping manual and
 scheduled workers. The lease outlives the function's 240-second limit.
 
+ICS content is stored as gzip/base64, with compatibility for existing plain-text
+records. Successful syncs do not download the previous calendars. Each database
+group's snapshots and metadata are published by one MSET, with logs appended and
+trimmed once per group, rather than one transaction per calendar.
+
 Snapshots include a configuration fingerprint. Changed filters, database,
 disabled state or field mappings invalidate old results; stale content from old
 settings is never served. An unsuccessful refresh preserves the previous good
@@ -55,6 +60,24 @@ or edited feed, return 503 when no successful snapshot exists, and never return
 an empty 200 calendar on failure. HTTP cache must revalidate; calendar apps may
 still choose their own polling interval. `X-Calendar-Last-Success` and
 `X-Calendar-Stale` report the saved data's freshness.
+
+## Free-tier quota incidents
+
+On 2026-11-30 the original Redis database was suspended at 10 GB / 10 GB monthly
+bandwidth, with approximately 350K / 500K commands, 2 MB storage and $0 cost.
+The observed problem was bandwidth, not exhausted commands or lost settings.
+The low-bandwidth changes above reduce future consumption; they do not reset an
+already exhausted provider quota. No plan upgrade or auto-upgrade is required by
+this implementation. Confirm the provider's quota reset or another restoration
+method before declaring the incident resolved.
+
+The status API maps provider quota errors to 503 with code
+`STORAGE_QUOTA_EXCEEDED`. The website stops automatic status polling after that
+error until an explicit Reload, preserving existing displayed data if present.
+Scheduled deliveries acknowledge a hard quota failure with `ok: false` and
+`retrySuppressed: true` so QStash does not waste two immediate retry attempts;
+regular five-minute deliveries continue to check recovery. Subscription quota
+failures return 503 with Retry-After 3600, never an empty calendar.
 
 Local development uses atomic JSON replacement in `data/` and a process-local
 lock. Production requires Redis. Do not share a local data directory across

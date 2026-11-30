@@ -22,13 +22,19 @@ function harness() {
   const feed = { id: 'a', name: 'A', databaseId: 'db', dateProperty: 'Date', titleProperty: 'Title',
     descriptionProperties: [], filters: [], refreshRate: 300, createdAt: 'created', updatedAt: 'updated' };
   const state = { feeds: [feed, { ...feed, id: 'b', name: 'B' }], snapshots: new Map(), logs: [], health: null,
-    queries: 0, schemas: 0, locked: false, failure: false, gate: null };
+    queries: 0, schemas: 0, locked: false, failure: false, gate: null, snapshotReads: 0, batches: 0 };
   const store = { readFeeds: async () => state.feeds, getFeed: async id => state.feeds.find(feed => feed.id === id) };
   const storage = {
-    readSnapshot: async id => state.snapshots.get(id) ?? null,
+    readSnapshot: async id => { state.snapshotReads++; return state.snapshots.get(id) ?? null; },
     readSnapshotMeta: async id => state.snapshots.get(id) ?? null,
     readSnapshotMetas: async ids => ids.map(id => state.snapshots.get(id) ?? null),
     writeSnapshot: async (id, snapshot) => state.snapshots.set(id, JSON.parse(JSON.stringify(snapshot))),
+    writeSyncBatch: async (entries, logs) => {
+      if (!entries.length && !logs.length) return;
+      state.batches++;
+      for (const { id, snapshot } of entries) state.snapshots.set(id, JSON.parse(JSON.stringify(snapshot)));
+      state.logs.unshift(...[...logs].reverse());
+    },
     appendSyncLog: async log => { state.logs.unshift(log); },
     readSyncLogs: async () => state.logs,
     readSchedulerStatus: async () => state.health,
@@ -70,6 +76,8 @@ test('scheduled sync shares each database query, persists ICS and skips feeds no
   advance(5 * 60000);
   await sync.syncFeeds('scheduled');
   assert.equal(state.queries, 2);
+  assert.equal(state.snapshotReads, 0, 'successful sync must not download old ICS');
+  assert.equal(state.batches, 2, 'all feeds of a database are saved in one batch');
 });
 
 test('failure preserves last successful ICS and time; subscription serves it without Notion', async () => {
@@ -189,6 +197,7 @@ test('Redis publishes snapshot and lightweight metadata together; old lock owner
       values.set(key, value); return 'OK';
     }
     async mget(...keys) { return keys.map(key => values.get(key) ?? null); }
+    async mset(items) { transactions.push(Object.entries(items)); Object.entries(items).forEach(([key, value]) => values.set(key, value)); }
     multi() {
       const calls = [];
       const transaction = { set: (key, value) => { calls.push([key, value]); }, exec: async () => {
@@ -203,6 +212,8 @@ test('Redis publishes snapshot and lightweight metadata together; old lock owner
   });
   await storage.writeSnapshot('a', { version: 'v', calendar: 'ICS', lastAttemptAt: 'now', nextSyncAt: 'later' });
   assert.equal(transactions[0].length, 2);
+  assert.equal(values.get('calendar-sync:feed-a').calendar, undefined);
+  assert.ok(values.get('calendar-sync:feed-a').calendarGzip);
   assert.equal((await storage.readSnapshot('a')).calendar, 'ICS');
   assert.equal((await storage.readSnapshotMetas(['a']))[0].calendar, undefined);
   const release1 = await storage.acquireSyncLock();
@@ -213,4 +224,54 @@ test('Redis publishes snapshot and lightweight metadata together; old lock owner
   assert.equal(await storage.acquireSyncLock(), null);
   await release2();
   assert.ok(await storage.acquireSyncLock());
+});
+
+test('quota failures become a clear 503 and scheduled delivery suppresses repeated retries', async () => {
+  const env = moduleFrom('lib/env.ts', {});
+  const failure = new Error('ERR This database has reached current Fixed plan limits. Please upgrade manually');
+  const response = env.toErrorResponse(failure);
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).code, 'STORAGE_QUOTA_EXCEEDED');
+  const route = moduleFrom('app/api/sync/route.ts', {
+    '@/lib/env': env, '@/lib/sync': { syncFeeds: async () => { throw failure; } }
+  }, { process: { env: { CRON_SECRET: 'test' } } });
+  const delivery = await route.POST(new Request('https://example.com/api/sync', { method: 'POST', headers: { authorization: 'Bearer test' } }));
+  assert.equal(delivery.status, 200);
+  assert.equal((await delivery.json()).retrySuppressed, true);
+});
+
+test('compressed snapshots preserve legacy calendars and batch writes use constant command count', async () => {
+  const values = new Map();
+  let commandCount = 0;
+  class Redis {
+    async get(key) { commandCount++; return values.get(key) ?? null; }
+    multi() {
+      commandCount++; // MULTI
+      const calls = [];
+      return {
+        mset: items => { commandCount++; calls.push(() => Object.entries(items).forEach(([key, value]) => values.set(key, value))); },
+        lpush: (key, ...items) => { commandCount++; calls.push(() => values.set(key, items.reverse().concat(values.get(key) ?? []))); },
+        ltrim: (key, start, stop) => { commandCount++; calls.push(() => values.set(key, values.get(key).slice(start, stop + 1))); },
+        exec: async () => { commandCount++; calls.forEach(fn => fn()); }
+      };
+    }
+  }
+  const storage = moduleFrom('lib/sync-store.ts', { '@upstash/redis': { Redis } }, {
+    process: { env: { UPSTASH_REDIS_REST_KV_REST_API_URL: 'fixture', UPSTASH_REDIS_REST_KV_REST_API_TOKEN: 'fixture' } }
+  });
+  const { buildCalendar } = moduleFrom('lib/ics.ts', {});
+  const events = Array.from({ length: 80 }, (_, i) => ({ id: `event-${i}`, title: `Meeting ${i}`, start: '2026-11-30T01:00:00Z',
+    description: 'Participants: Toast Zheng, Kai Chao\nStatus: Scheduled\nLocation: Meeting room',
+    url: `https://notion.so/event-${i}`, lastEditedTime: '2026-11-30T00:00:00Z', allDay: false }));
+  const calendar = buildCalendar({ name: 'Fixture', refreshRate: 300 }, events);
+  const entries = Array.from({ length: 11 }, (_, i) => ({ id: `feed-${i}`, snapshot: { version: 'v', calendar, lastAttemptAt: 'now', nextSyncAt: 'later' } }));
+  const logs = entries.map(({ id }) => ({ id, feedName: id, time: 'now', source: 'scheduled', status: 'success' }));
+  await storage.writeSyncBatch(entries, logs);
+  assert.equal(commandCount, 5, 'one MSET plus one batch of logs, including MULTI and EXEC');
+  const stored = values.get('calendar-sync:feed-feed-0');
+  assert.ok(Buffer.byteLength(JSON.stringify(stored)) < Buffer.byteLength(calendar) * 0.3, 'stored ICS should use less than 30% of original bytes');
+  assert.equal((await storage.readSnapshot('feed-0')).calendar, calendar);
+  values.set('calendar-sync:feed-legacy', { version: 'old', calendar: 'legacy ICS' });
+  assert.equal((await storage.readSnapshot('legacy')).calendar, 'legacy ICS');
+  assert.equal(values.get('calendar-sync:logs')[0].feedName, 'feed-10');
 });

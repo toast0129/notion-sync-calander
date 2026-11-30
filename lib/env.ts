@@ -34,9 +34,19 @@ export class AppError extends Error {
 }
 
 export function toErrorResponse(error: unknown) {
+  if (isStorageQuotaError(error)) {
+    return Response.json({
+      error: "資料庫已達方案用量上限，暫時無法讀取或同步。這不代表行事曆已被刪除；請檢查 Upstash 用量並等待額度恢復。",
+      code: "STORAGE_QUOTA_EXCEEDED"
+    }, { status: 503, headers: { "Cache-Control": "no-store" } });
+  }
   const status = error instanceof AppError ? error.status : 500;
   const message =
     error instanceof Error ? error.message : "Unexpected server error.";
 
   return Response.json({ error: message }, { status });
+}
+
+export function isStorageQuotaError(error: unknown) {
+  return error instanceof Error && /reached current Fixed plan limits|max requests limit exceeded|monthly (?:bandwidth|command).*limit/i.test(error.message);
 }

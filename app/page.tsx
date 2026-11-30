@@ -93,6 +93,7 @@ export default function Home() {
   const [syncLogs, setSyncLogs] = useState<SyncLog[]>([]);
   const [now, setNow] = useState("");
   const statusRequest = useRef(false);
+  const quotaBlocked = useRef(false);
   const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
   const [statusError, setStatusError] = useState("");
 
@@ -106,8 +107,9 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    const timer = setInterval(() => { void loadSyncStatus().catch(() => setStatusError("無法取得最新同步狀態，畫面可能不是最新資料。")); }, 15000);
-    const onVisible = () => { if (document.visibilityState === "visible") void loadSyncStatus().catch(() => {}); };
+    const poll = () => { if (document.visibilityState === "visible" && !quotaBlocked.current) void loadSyncStatus().catch(() => { if (!quotaBlocked.current) setStatusError("無法取得最新同步狀態，畫面可能不是最新資料。"); }); };
+    const timer = setInterval(poll, 60000);
+    const onVisible = () => { if (!quotaBlocked.current) poll(); };
     document.addEventListener("visibilitychange", onVisible);
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, []);
@@ -125,7 +127,13 @@ export default function Home() {
   async function api<T>(url: string, init?: RequestInit): Promise<T> {
     const response = await fetch(url, init);
     const payload = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(payload.error || "Request failed.");
+    if (!response.ok) {
+      if (payload.code === "STORAGE_QUOTA_EXCEEDED") {
+        quotaBlocked.current = true;
+        setStatusError(payload.error);
+      }
+      throw new Error(payload.error || "Request failed.");
+    }
     return payload as T;
   }
 
@@ -144,6 +152,7 @@ export default function Home() {
   }
 
   async function loadInitialData() {
+    quotaBlocked.current = false;
     setLoading(true);
     setError("");
     try {
@@ -431,12 +440,12 @@ export default function Home() {
         <div className="metrics-grid">
           <div className="metric-card">
             <div className="metric-label">Databases</div>
-            <div className="metric-value">{loading && databases.length === 0 ? "..." : databases.length}</div>
+            <div className="metric-value">{loading && databases.length === 0 ? "..." : error && databases.length === 0 ? "--" : databases.length}</div>
             <div className="metric-note">Notion 可存取資料庫</div>
           </div>
           <div className="metric-card">
             <div className="metric-label">Calendar Feeds</div>
-            <div className="metric-value">{loading && feeds.length === 0 ? "..." : feeds.length}</div>
+            <div className="metric-value">{loading && feeds.length === 0 ? "..." : error && feeds.length === 0 ? "--" : feeds.length}</div>
             <div className="metric-note">{activeFeeds.length} active</div>
           </div>
           <div className="metric-card">
@@ -669,7 +678,7 @@ export default function Home() {
           <div className="panel-header">
             <div>
               <h2 className="panel-title">My Calendars</h2>
-              <div className="panel-subtitle">伺服器背景同步；此畫面每 15 秒讀取狀態。手機依訂閱設定更新。</div>
+              <div className="panel-subtitle">伺服器每 5 分鐘檢查更新；此畫面每分鐘讀取狀態，背景分頁暫停查詢。手機依訂閱設定更新。</div>
             </div>
           </div>
 
@@ -732,7 +741,7 @@ export default function Home() {
                 </table>
               </div>
             ) : (
-              <div className="empty-state">No calendar feeds yet.</div>
+              <div className="empty-state">{error ? "暫時無法讀取行事曆，請先處理上方錯誤；這不代表資料已被刪除。" : "No calendar feeds yet."}</div>
             )}
           </div>
         </section>
