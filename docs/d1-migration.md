@@ -8,7 +8,10 @@ D1 透過 Cloudflare REST API 存放設定、壓縮 ICS、同步時間、記錄�
 
 - Cloudflare 帳戶已建立免費 `notion-calendar` D1 資料庫。
 - `migrations/d1/0001.sql` 已在雲端主控台成功執行。
-- 尚未設定正式 D1 API Token、匯入原始設定或切換正式儲存服務。
+- 經使用者同意，已建立指定帳戶 D1 Write 權杖，存入本機 `.env.local` 與
+  Vercel Production；三個連線變數均以 Secret 類型儲存。
+- 實際 Cloudflare REST 連線、資料表查詢與暫時同步鎖讀寫/釋放已通過。
+- 尚未匯入原始設定或切換正式儲存服務，`migration:ready` 尚不存在。
 - 2026-11-30 檢查正式 `/api/feeds` 仍回傳 503 `STORAGE_QUOTA_EXCEEDED`。
   在 Redis 可讀取或取得完整備份以前，不得以本機空白 `data/feeds.json` 替代原資料。
 
