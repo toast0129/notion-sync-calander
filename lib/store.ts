@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto";
-import { getBaseUrl } from "./env";
+import { AppError, getBaseUrl } from "./env";
+import { useD1, d1RequireConfig, d1WriteConfig } from "./d1";
 import type { CalendarFeed, CalendarFeedInput, EmailToNotionConfig } from "./types";
 
 const KV_KEY = "feeds";
@@ -101,10 +102,13 @@ function useKv(): boolean {
 }
 
 export async function readFeeds(): Promise<CalendarFeed[]> {
+  if (useD1()) return d1RequireConfig<CalendarFeed[]>(KV_KEY);
   return useKv() ? kvReadFeeds() : localReadFeeds();
 }
 
 export async function writeFeeds(feeds: CalendarFeed[]): Promise<void> {
+  if (process.env.STORAGE_READ_ONLY === "true") throw new AppError("資料搬移中，暫停修改設定，請稍後再試。", 503);
+  if (useD1()) return d1WriteConfig(KV_KEY, feeds);
   return useKv() ? kvWriteFeeds(feeds) : localWriteFeeds(feeds);
 }
 
@@ -176,10 +180,12 @@ export async function getFeed(id: string) {
 }
 
 export async function readEmailToNotionConfig(): Promise<EmailToNotionConfig> {
+  if (useD1()) return d1RequireConfig<EmailToNotionConfig>(EMAIL_TO_NOTION_KEY);
   return useKv() ? kvReadEmailToNotionConfig() : localReadEmailToNotionConfig();
 }
 
 export async function writeEmailToNotionConfig(input: EmailToNotionConfig): Promise<EmailToNotionConfig> {
+  if (process.env.STORAGE_READ_ONLY === "true") throw new AppError("資料搬移中，暫停修改設定，請稍後再試。", 503);
   const config: EmailToNotionConfig = {
     ...input,
     databaseId: input.databaseId.trim(),
@@ -188,6 +194,6 @@ export async function writeEmailToNotionConfig(input: EmailToNotionConfig): Prom
     defaultCategory: input.defaultCategory?.trim() || undefined,
     updatedAt: new Date().toISOString()
   };
-  await (useKv() ? kvWriteEmailToNotionConfig(config) : localWriteEmailToNotionConfig(config));
+  await (useD1() ? d1WriteConfig(EMAIL_TO_NOTION_KEY, config) : useKv() ? kvWriteEmailToNotionConfig(config) : localWriteEmailToNotionConfig(config));
   return config;
 }

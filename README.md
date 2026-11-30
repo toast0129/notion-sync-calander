@@ -2,6 +2,8 @@
 
 背景同步與部署設定見 [docs/background-sync.md](docs/background-sync.md)。網站端使用伺服器排程，每五分鐘檢查更新，並保存上次成功的 ICS；設定 QStash 後才會啟用背景執行。
 
+免費 D1 儲存與安全搬移步驟見 [docs/d1-migration.md](docs/d1-migration.md)。搬移驗證完成後才切換 backend，保留原訂閱網址。
+
 這是一個 Next.js Web App，用來把 Notion Database 轉成可被 Google Calendar / Apple Calendar 訂閱的 ICS 行事曆 feed。另有 `Email to Notion` 模組，可先用 webhook 把 email JSON 寫入 Notion database。
 
 ## 安裝與啟動

@@ -3,6 +3,7 @@ import { gzipSync, gunzipSync } from "zlib";
 import { mkdir, readFile, writeFile, rename } from "fs/promises";
 import path from "path";
 import { Redis } from "@upstash/redis";
+import { useD1, d1Query, d1Put, d1Read, d1ReadMany, d1RequireConfig, d1LogStatements, d1AcquireLock, d1ReleaseLock } from "./d1";
 import type { FeedSnapshot, SchedulerStatus, SyncLog } from "./types";
 
 const localLocks = new Map<string, { token: string; expires: number }>();
@@ -15,6 +16,7 @@ export function syncRedis() {
 }
 
 async function read<T>(key: string): Promise<T | null> {
+  if (useD1()) return d1Read<T>(`calendar-sync:${key}`);
   const redis = syncRedis();
   if (redis) return redis.get<T>(`calendar-sync:${key}`);
   try {
@@ -26,6 +28,7 @@ async function read<T>(key: string): Promise<T | null> {
 }
 
 async function write(key: string, value: unknown) {
+  if (useD1()) { await d1Query([d1Put(`calendar-sync:${key}`, value)]); return; }
   const redis = syncRedis();
   if (redis) { await redis.set(`calendar-sync:${key}`, value); return; }
   const dir = path.join(process.cwd(), "data");
@@ -51,6 +54,7 @@ export async function readSnapshot(id: string): Promise<FeedSnapshot | null> {
 export const readSnapshotMeta = (id: string) => read<Omit<FeedSnapshot, "calendar">>(`meta-${id}`);
 export async function readSnapshotMetas(ids: string[]) {
   if (!ids.length) return [];
+  if (useD1()) return d1ReadMany<Omit<FeedSnapshot, "calendar">>(ids.map(id => `calendar-sync:meta-${id}`));
   const redis = syncRedis();
   return redis
     ? redis.mget<Array<Omit<FeedSnapshot, "calendar"> | null>>(...ids.map(id => `calendar-sync:meta-${id}`))
@@ -62,6 +66,14 @@ export async function writeSnapshot(id: string, value: FeedSnapshot) {
 
 export async function writeSyncBatch(entries: Array<{ id: string; snapshot: FeedSnapshot }>, logs: SyncLog[]) {
   if (!entries.length && !logs.length) return;
+  if (useD1()) {
+    const statements = entries.flatMap(({ id, snapshot }) => {
+      const { calendar: _calendar, ...meta } = snapshot;
+      return [d1Put(`calendar-sync:feed-${id}`, packSnapshot(snapshot)), d1Put(`calendar-sync:meta-${id}`, meta)];
+    });
+    await d1Query([...statements, ...d1LogStatements(logs)]);
+    return;
+  }
   const redis = syncRedis();
   if (redis) {
     const values: Record<string, unknown> = {};
@@ -89,6 +101,7 @@ export const readSchedulerStatus = () => read<SchedulerStatus>("scheduler");
 export const writeSchedulerStatus = (value: SchedulerStatus) => write("scheduler", value);
 
 export async function appendSyncLog(log: SyncLog) {
+  if (useD1()) { await d1Query(d1LogStatements([log])); return; }
   const redis = syncRedis();
   if (redis) {
     const transaction = redis.multi();
@@ -101,12 +114,22 @@ export async function appendSyncLog(log: SyncLog) {
 }
 
 export async function readSyncLogs(): Promise<SyncLog[]> {
+  if (useD1()) {
+    const [result] = await d1Query([{ sql: "SELECT value FROM sync_logs ORDER BY sequence DESC LIMIT 30" }]);
+    return (result.results ?? []).map(row => JSON.parse(String(row.value)) as SyncLog);
+  }
   const redis = syncRedis();
   return redis ? redis.lrange<SyncLog>("calendar-sync:logs", 0, 29) : (await read<SyncLog[]>("logs"))?.slice(0, 30) ?? [];
 }
 
 // Ownership check prevents an expired worker from unlocking a newer worker.
 export async function acquireSyncLock(): Promise<null | (() => Promise<void>)> {
+  if (useD1()) {
+    await d1RequireConfig("feeds");
+    const token = randomUUID();
+    if (!(await d1AcquireLock(token))) return null;
+    return () => d1ReleaseLock(token);
+  }
   const redis = syncRedis();
   const key = "calendar-sync:lock";
   const token = randomUUID();
