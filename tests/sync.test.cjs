@@ -9,7 +9,7 @@ function moduleFrom(file, imports, bindings = {}) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
   }).outputText;
   const context = { exports: {}, Error, Date, Buffer, URL, Response, Request, AbortController, setTimeout, clearTimeout,
-    require: name => { if (name in imports) return imports[name]; if (name === './d1') return { useD1: () => false }; return require(name); }, ...bindings };
+    require: name => { if (name in imports) return imports[name]; if (name === './feed-version') return moduleFrom('lib/feed-version.ts', {}); if (name === './d1') return { useD1: () => false }; return require(name); }, ...bindings };
   vm.runInNewContext(code, context, { filename: file });
   return context.exports;
 }

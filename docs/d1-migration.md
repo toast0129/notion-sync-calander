@@ -11,9 +11,11 @@ D1 透過 Cloudflare REST API 存放設定、壓縮 ICS、同步時間、記錄�
 - 經使用者同意，已建立指定帳戶 D1 Write 權杖，存入本機 `.env.local` 與
   Vercel Production；三個連線變數均以 Secret 類型儲存。
 - 實際 Cloudflare REST 連線、資料表查詢與暫時同步鎖讀寫/釋放已通過。
-- 尚未匯入原始設定或切換正式儲存服務，`migration:ready` 尚不存在。
-- 2026-11-30 檢查正式 `/api/feeds` 仍回傳 503 `STORAGE_QUOTA_EXCEEDED`。
-  在 Redis 可讀取或取得完整備份以前，不得以本機空白 `data/feeds.json` 替代原資料。
+- 2026-12-01 Redis 已恢復讀取；11 個原始設定已從正式 API 備份，舊訂閱 ICS 全數可讀。
+- 本機沒有 Redis URL/Token，使用 `scripts/export-website-backup.mjs` 讀取原始設定、舊 ICS、Email mapping、最近 30 筆記錄；匯出前後確認設定未變。
+- 完整備份已匯入 D1，逐筆讀回比對成功，`migration:ready=true`。
+- 本機正式建置使用 D1 驗證通過：11 個設定、Email mapping、11 份 ICS 與來源逐字相同、11 個 ETag 條件式請求皆回 304。
+- 正式切換仍須確認 Vercel 解除只讀模式並重新部署；不可把環境變數已儲存當作部署已生效。
 
 ## 環境變數
 
@@ -48,6 +50,17 @@ node --env-file=.env.local scripts/d1-migrate.mjs import
 存在的快取與狀態，以及最多 100 筆記錄。匯出會取得 Redis 同步鎖並重讀設定，
 若設定改變或讀取失敗就停止。不能以截圖或自行建立新 UUID 當作原始設定。
 匯入會逐筆讀回比對，完成後才寫入 `migration:ready` 標記。
+
+若本機沒有來源 Redis 憑證，但正式 API 已恢復，可改用：
+
+```powershell
+node scripts/export-website-backup.mjs https://notion-sync-calander.vercel.app
+node --env-file=.env.local scripts/d1-migrate.mjs import
+node scripts/verify-storage-cutover.mjs http://localhost:3001 --exact
+```
+
+此替代匯出保留 API 原始設定和 Email mapping，重建快取 metadata，未保留來源內容 hash（下一次同步重新建立）。
+失敗、空白 ICS、ID／URL 不符、匯出期間設定改變都停止，且不覆寫既有備份。
 
 5. 確認匯出後設定未再被更動，將 Production 改為 `STORAGE_BACKEND=d1`，
    移除 `STORAGE_READ_ONLY`，重新部署。Redis 保持原狀作為回復來源。

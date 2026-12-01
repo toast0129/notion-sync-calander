@@ -35,3 +35,22 @@ test('stored error is removed after a successful refresh and stays removed after
   assert.equal(records[0].errorMessage, 'New timeout');
   assert.equal(records[0].lastUpdated, 'success-time');
 });
+
+test('lightweight browser polling clears old errors without recreating an unchanged settings backup', async () => {
+  let records;
+  let backups = 0;
+  let calls = 0;
+  const bindings = {
+    statusRequest: { current: false }, settingsRevision: { current: '' }, currentSettings: { current: [] },
+    backupRef: { current: null }, backupSettings: () => { backups++; },
+    api: async () => ({ revision: 'v1', settings: calls++ === 0 ? [{ id: 'a', errorMessage: 'old error' }] : undefined,
+      statuses: [{ id: 'a', state: 'available', lastUpdated: '2026-12-01T03:00:00Z' }], scheduler: null }),
+    setFeeds: value => { records = value; }, setScheduler: () => {}, setServerAvailable: () => {},
+    setBackupMode: () => {}, setStatusError: () => {}, setLastRefreshTime: () => {}
+  };
+  const poll = loadFunction('app/page.tsx', 'loadSyncStatus', bindings);
+  await poll();
+  await poll();
+  assert.equal(records[0].errorMessage, undefined);
+  assert.equal(backups, 1);
+});

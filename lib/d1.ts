@@ -24,8 +24,8 @@ export async function d1Query(statements: D1Statement[]): Promise<D1Result[]> {
   // Do not expose provider response bodies (SQL and stored data can be included).
   const body = await response.json().catch(() => null) as { success?: boolean; result?: D1Result[]; errors?: { message?: string }[] } | null;
   if (!response.ok || !body?.success || !Array.isArray(body.result) || body.result.length !== statements.length || body.result.some(result => !result.success)) {
-    const messages = [...(body?.errors ?? []).map(error => error.message ?? ""), ...(body?.result ?? []).map(result => result.error ?? "")].join(" ");
-    if (/exceeded.*(?:daily|free|read|write|storage|size).*limit|(?:daily|free|read|write|storage|size).*limit.*(?:exceeded|reached)|database or disk is full/i.test(messages)) {
+    const messages = [...(Array.isArray(body?.errors) ? body.errors : []).map(error => error.message ?? ""), ...(Array.isArray(body?.result) ? body.result : []).map(result => result.error ?? "")].join(" ");
+    if (/exceeded.*(?:daily|free|read|write|storage|size).*limit|(?:daily|free|read|write|storage|size).*limit.*(?:exceeded|reached)|exceeded.*(?:rows (?:read|written)|D1.*maximum)|database or disk is full/i.test(messages)) {
       throw new Error("D1 quota exceeded; check Cloudflare usage and wait for quota recovery.");
     }
     throw new Error(`D1 storage request failed (HTTP ${response.status}); please check connection and usage in Cloudflare.`);

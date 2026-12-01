@@ -119,4 +119,8 @@ test('D1 quota errors are sanitized and distinguished from transient provider er
     errors: [{ message: 'Your account has exceeded the daily free rows written limit. private SQL here' }]
   }, { status: 400 }) });
   await assert.rejects(() => d1.d1Query([{ sql: 'SELECT 1' }]), error => /D1 quota exceeded/.test(error.message) && !/private SQL/.test(error.message));
+  const rows = load('lib/d1.ts', {}, { process: { env }, fetch: async () => Response.json({ success: false,
+    errors: [{ message: "Your account has exceeded D1's maximum amount of rows read per day." }]
+  }, { status: 400 }) });
+  await assert.rejects(() => rows.d1Query([{ sql: 'SELECT 1' }]), /D1 quota exceeded/);
 });

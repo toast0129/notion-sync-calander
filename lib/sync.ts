@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "crypto";
+import { feedVersion } from "./feed-version";
+export { feedVersion } from "./feed-version";
 import { AppError } from "./env";
 import { buildCalendar } from "./ics";
 import { getDatabaseProperties, getFeedEvents, queryDatabasePages, validateFeedSettings } from "./notion";
@@ -12,13 +14,6 @@ export function eventContentHash(version: string, events: NotionPageEvent[]) {
     event.allDay, event.location ?? null, event.description, event.url, event.lastEditedTime])
     .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
   return createHash("sha256").update(JSON.stringify([version, normalized])).digest("hex");
-}
-
-export function feedVersion(feed: CalendarFeed) {
-  return createHash("sha256").update(JSON.stringify([
-    feed.name, feed.databaseId, feed.dateProperty, feed.titleProperty, feed.locationProperty,
-    feed.descriptionProperties, feed.filters, feed.filterMode ?? "and", feed.refreshRate, Boolean(feed.disabled)
-  ])).digest("hex");
 }
 
 export async function matchingSnapshot(feed: CalendarFeed) {
