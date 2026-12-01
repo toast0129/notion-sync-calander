@@ -8,6 +8,7 @@ import type {
   CalendarFeedInput,
   DatabaseSummary,
   FeedFilter,
+  FeedSyncStatus,
   FilterOperator,
   NotionPropertyType,
   PropertySummary,
@@ -95,6 +96,12 @@ export default function Home() {
   const [syncLogs, setSyncLogs] = useState<SyncLog[]>([]);
   const [now, setNow] = useState("");
   const statusRequest = useRef(false);
+  const settingsRevision = useRef("");
+  const currentSettings = useRef<CalendarFeed[]>([]);
+  const activityVisible = useRef(false);
+  const activityRequest = useRef(false);
+  const [activityLoaded, setActivityLoaded] = useState(false);
+  const [activityError, setActivityError] = useState("");
   const quotaBlocked = useRef(false);
   const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
   const [statusError, setStatusError] = useState("");
@@ -121,11 +128,26 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    const poll = () => { if (document.visibilityState === "visible" && !quotaBlocked.current) void loadSyncStatus().catch(() => { if (!quotaBlocked.current) setStatusError("無法取得最新同步狀態，畫面可能不是最新資料。"); }); };
+    const poll = () => {
+      if (document.visibilityState !== "visible" || quotaBlocked.current) return;
+      void loadSyncStatus().catch(() => { if (!quotaBlocked.current) setStatusError("無法取得最新同步狀態，畫面可能不是最新資料。"); });
+      if (activityVisible.current) void loadActivity();
+    };
     const timer = setInterval(poll, 60000);
     const onVisible = () => { if (!quotaBlocked.current) poll(); };
     document.addEventListener("visibilitychange", onVisible);
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
+  }, []);
+
+  useEffect(() => {
+    const section = document.getElementById("activity");
+    if (!section) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      activityVisible.current = entry.isIntersecting;
+      if (entry.isIntersecting && !quotaBlocked.current) void loadActivity();
+    });
+    observer.observe(section);
+    return () => observer.disconnect();
   }, []);
 
   const propertyByName = useMemo(
@@ -170,15 +192,24 @@ export default function Home() {
     if (statusRequest.current) return;
     statusRequest.current = true;
     try {
-      const payload = await api<{ feeds: CalendarFeed[]; logs: SyncLog[]; scheduler: SchedulerStatus | null }>("/api/feeds", { cache: "no-store" });
-      setFeeds(payload.feeds);
-      setSyncLogs(payload.logs);
+      const payload = await api<{ revision: string; settings?: CalendarFeed[]; statuses: FeedSyncStatus[]; scheduler: SchedulerStatus | null }>(`/api/feeds?view=status&revision=${encodeURIComponent(settingsRevision.current)}`, { cache: "no-store" });
+      if (payload.settings) {
+        currentSettings.current = payload.settings;
+        backupSettings(payload.settings);
+      }
+      settingsRevision.current = payload.revision;
+      const statuses = new Map(payload.statuses.map(status => [status.id, status]));
+      const records = currentSettings.current.map(feed => {
+        const status = statuses.get(feed.id);
+        return { ...feed, ...status, errorMessage: status?.errorMessage, lastUpdated: status?.lastUpdated,
+          lastAttemptAt: status?.lastAttemptAt, nextSyncAt: status?.nextSyncAt, eventCount: status?.eventCount };
+      });
+      setFeeds(records);
       setScheduler(payload.scheduler);
       setServerAvailable(true);
       setBackupMode(false);
-      backupSettings(payload.feeds);
       setStatusError("");
-      const times = payload.feeds.map(feed => feed.lastUpdated).filter((value): value is string => Boolean(value));
+      const times = records.map(feed => feed.lastUpdated).filter((value): value is string => Boolean(value));
       setLastRefreshTime(times.sort().at(-1) ?? null);
     } catch (error) {
       setServerAvailable(false);
@@ -189,8 +220,21 @@ export default function Home() {
     } finally { statusRequest.current = false; }
   }
 
+  async function loadActivity() {
+    if (activityRequest.current || quotaBlocked.current) return;
+    activityRequest.current = true;
+    try {
+      const payload = await api<{ logs: SyncLog[] }>("/api/activity", { cache: "no-store" });
+      setSyncLogs(payload.logs);
+      setActivityLoaded(true);
+      setActivityError("");
+    } catch (error) { setActivityError(error instanceof Error ? error.message : "無法取得同步記錄。"); }
+    finally { activityRequest.current = false; }
+  }
+
   async function loadInitialData() {
     quotaBlocked.current = false;
+    settingsRevision.current = "";
     setLoading(true);
     setError("");
     try {
@@ -797,11 +841,13 @@ export default function Home() {
           <div className="panel-header">
             <div>
               <h2 className="panel-title">Activity</h2>
-              <div className="panel-subtitle">最近 30 筆伺服器同步紀錄，重新整理後仍保留。</div>
+              <div className="panel-subtitle">最近 30 筆記錄。無變更的背景檢查每小時記錄一次；變更、失敗與恢復立即記錄。</div>
             </div>
+            <button className="btn" onClick={() => void loadActivity()} disabled={backupMode}>更新記錄</button>
           </div>
 
           <div className="panel-body">
+            {activityError && <div className="alert alert-error">{activityError}</div>}
             {syncLogs.length > 0 ? (
               <div className="filter-list">
                 {syncLogs.map((log) => (
@@ -817,7 +863,7 @@ export default function Home() {
                 ))}
               </div>
             ) : (
-              <div className="empty-state">No sync activity yet.</div>
+              <div className="empty-state">{activityLoaded ? "No sync activity yet." : "顯示此區域時載入同步記錄。"}</div>
             )}
           </div>
         </section>

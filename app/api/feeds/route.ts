@@ -4,6 +4,7 @@ import { createFeed, readFeeds } from "@/lib/store";
 import type { CalendarFeedInput } from "@/lib/types";
 import { feedWithSyncState } from "@/lib/sync";
 import { readSchedulerStatus, readSyncLogs, readSnapshotMetas } from "@/lib/sync-store";
+import { createHash } from "crypto";
 
 export const dynamic = "force-dynamic";
 
@@ -46,8 +47,19 @@ function parseFeedInput(body: Partial<CalendarFeedInput>): CalendarFeedInput {
   };
 }
 
-export async function GET() {
+export async function GET(request?: Request) {
   try {
+    const url = request ? new URL(request.url) : null;
+    if (url?.searchParams.get("view") === "status") {
+      const [settings, scheduler] = await Promise.all([readFeeds(), readSchedulerStatus()]);
+      const revision = createHash("sha256").update(JSON.stringify(settings)).digest("hex");
+      const metas = await readSnapshotMetas(settings.map(feed => feed.id));
+      const statuses = await Promise.all(settings.map(async (feed, index) => {
+        const { id, state, errorMessage, lastUpdated, lastAttemptAt, nextSyncAt, eventCount, syncDelayed } = await feedWithSyncState(feed, metas[index]);
+        return { id, state, errorMessage, lastUpdated, lastAttemptAt, nextSyncAt, eventCount, syncDelayed };
+      }));
+      return Response.json({ revision, settings: url.searchParams.get("revision") === revision ? undefined : settings, statuses, scheduler }, { headers: { "Cache-Control": "no-store" } });
+    }
     const [feeds, logs, scheduler] = await Promise.all([
       readFeeds().then(async feeds => {
         const metas = await readSnapshotMetas(feeds.map(feed => feed.id));

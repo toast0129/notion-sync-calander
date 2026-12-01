@@ -13,7 +13,10 @@ export async function POST(request: Request) {
     const actual = Buffer.from(request.headers.get("authorization") ?? "");
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) throw new AppError("Unauthorized.", 401);
     const results = await syncFeeds("scheduled");
-    return Response.json({ ok: results.every(result => result.ok), results }, { status: results.some(result => !result.ok) ? 503 : 200 });
+    const failed = results.some(result => !result.ok);
+    // Source failures are already recorded with their next five-minute attempt.
+    // Acknowledge this delivery instead of multiplying full Notion scans via QStash retries.
+    return Response.json({ ok: !failed, results, ...(failed ? { retrySuppressed: true } : {}) });
   } catch (error) {
     // Acknowledge delivery to avoid retrying a hard monthly quota failure.
     // The next regular scheduled delivery still checks whether service recovered.

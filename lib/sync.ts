@@ -4,7 +4,15 @@ import { buildCalendar } from "./ics";
 import { getDatabaseProperties, getFeedEvents, queryDatabasePages, validateFeedSettings } from "./notion";
 import { readFeeds } from "./store";
 import { acquireSyncLock, readSnapshot, readSnapshotMeta, readSnapshotMetas, writeSyncBatch, readSchedulerStatus, writeSchedulerStatus } from "./sync-store";
-import type { CalendarFeed, FeedSnapshot, SyncLog } from "./types";
+import type { CalendarFeed, FeedSnapshot, NotionPageEvent, SyncLog } from "./types";
+
+// Hash source content, not generated ICS: DTSTAMP changes on every render.
+export function eventContentHash(version: string, events: NotionPageEvent[]) {
+  const normalized = events.map(event => [event.id, event.title, event.start, event.end ?? null,
+    event.allDay, event.location ?? null, event.description, event.url, event.lastEditedTime])
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  return createHash("sha256").update(JSON.stringify([version, normalized])).digest("hex");
+}
 
 export function feedVersion(feed: CalendarFeed) {
   return createHash("sha256").update(JSON.stringify([
@@ -49,6 +57,7 @@ export async function syncFeeds(source: SyncLog["source"], onlyFeedId?: string) 
     if (source === "scheduled") await writeSchedulerStatus({ ...previousHealth, lastStartedAt: new Date(started).toISOString(), errorMessage: undefined });
     const allFeeds = await readFeeds();
     const metas = await readSnapshotMetas(allFeeds.map(feed => feed.id));
+    const metaById = new Map(allFeeds.map((feed, index) => [feed.id, metas[index]]));
     if (onlyFeedId && !allFeeds.some(feed => feed.id === onlyFeedId)) throw new AppError("Feed not found.", 404);
     if (onlyFeedId && allFeeds.find(feed => feed.id === onlyFeedId)?.disabled) throw new AppError("Feed is disabled.", 400);
     const groups = new Map<string, CalendarFeed[]>();
@@ -56,6 +65,10 @@ export async function syncFeeds(source: SyncLog["source"], onlyFeedId?: string) 
       if (feed.disabled || (onlyFeedId && feed.id !== onlyFeedId)) continue;
       const meta = metas[index];
       const snapshot = meta?.version === feedVersion(feed) ? meta : null;
+      if (source === "manual" && snapshot?.contentHash && !snapshot.errorMessage && started - Date.parse(snapshot.lastAttemptAt) < 30000) {
+        results.push({ feedId: feed.id, ok: true });
+        continue;
+      }
       if (!onlyFeedId && snapshot && !snapshot.errorMessage && Date.parse(snapshot.nextSyncAt) > started) continue;
       groups.set(feed.databaseId, [...(groups.get(feed.databaseId) ?? []), feed]);
     }
@@ -69,24 +82,31 @@ export async function syncFeeds(source: SyncLog["source"], onlyFeedId?: string) 
         pages = await queryDatabasePages(databaseId, deadline);
       } catch (error) { databaseError = error; }
       const currentFeeds = new Map((await readFeeds()).map(feed => [feed.id, feed]));
-      const pending: Array<{ id: string; snapshot: FeedSnapshot }> = [];
+      const pending: Array<{ id: string; snapshot: FeedSnapshot; updateCalendar: boolean }> = [];
       const logs: SyncLog[] = [];
       for (const feed of feeds) {
         if (Date.now() > started + 220000) throw new AppError("Sync time limit reached; unfinished calendars will retry next run.", 504);
         const version = feedVersion(feed);
+        const knownMeta = metaById.get(feed.id);
+        const old = knownMeta?.version === version ? knownMeta : null;
         let snapshot: FeedSnapshot;
+        let updateCalendar = false;
         const attemptTime = new Date().toISOString();
         try {
           if (databaseError) throw databaseError;
           await validateFeedSettings(feed, properties);
           const events = await getFeedEvents(feed, pages);
+          const contentHash = eventContentHash(version, events);
+          updateCalendar = !old?.contentHash || old.contentHash !== contentHash || source === "subscription";
           snapshot = {
-            version, calendar: buildCalendar(feed, events), eventCount: events.length,
+            version, contentHash, calendar: updateCalendar ? buildCalendar(feed, events) : undefined, eventCount: events.length,
+            contentChangedAt: updateCalendar ? attemptTime : old?.contentChangedAt,
+            lastLoggedAt: old?.lastLoggedAt,
             lastSuccessAt: new Date().toISOString(), lastAttemptAt: attemptTime,
             nextSyncAt: nextSyncTime(Date.now(), feed.refreshRate)
           };
         } catch (error) {
-          const old = await matchingSnapshot(feed);
+          updateCalendar = !old;
           snapshot = {
             ...old, version, lastAttemptAt: attemptTime,
             nextSyncAt: nextSyncTime(Date.now(), 300),
@@ -95,8 +115,13 @@ export async function syncFeeds(source: SyncLog["source"], onlyFeedId?: string) 
         }
         const current = currentFeeds.get(feed.id);
         if (!current || current.disabled || feedVersion(current) !== version) continue;
-        pending.push({ id: feed.id, snapshot });
-        logs.push({
+        // Changed content, failures, recovery and manual checks remain immediate.
+        // Unchanged scheduled successes get at most one summary per feed/hour.
+        const shouldLog = source !== "scheduled" || updateCalendar || Boolean(snapshot.errorMessage) || Boolean(old?.errorMessage)
+          || !old?.lastLoggedAt || Date.parse(attemptTime) - Date.parse(old.lastLoggedAt) >= 3600000;
+        if (shouldLog) snapshot.lastLoggedAt = attemptTime;
+        pending.push({ id: feed.id, snapshot, updateCalendar });
+        if (shouldLog) logs.push({
           id: randomUUID(), feedName: feed.name, time: attemptTime, source,
           status: snapshot.errorMessage ? "error" : "success",
           eventCount: snapshot.errorMessage ? undefined : snapshot.eventCount, message: snapshot.errorMessage

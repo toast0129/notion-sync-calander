@@ -93,3 +93,30 @@ test('D1 rejects partial provider failures, rolls back batches, and never falls 
   await assert.rejects(store.readFeeds, /Unsupported STORAGE_BACKEND/);
   db.close();
 });
+
+test('D1 metadata-only checks and failures leave compressed ICS untouched and expose latest status on subscription reads', async () => {
+  const { d1, sync, db } = harness();
+  await d1.importD1Backup(backup());
+  const snapshot = { version: 'v1', calendar: 'BEGIN:VCALENDAR\r\nEND:VCALENDAR', contentHash: 'hash',
+    lastSuccessAt: 'first', lastAttemptAt: 'first', nextSyncAt: 'next' };
+  await sync.writeSnapshot('old-id', snapshot);
+  const readRaw = () => db.prepare('SELECT value FROM app_kv WHERE key = ?').get('calendar-sync:feed-old-id').value;
+  const before = readRaw();
+  const { calendar, ...meta } = snapshot;
+  await sync.writeSyncBatch([{ id: 'old-id', updateCalendar: false, snapshot: { ...meta, lastSuccessAt: 'second', lastAttemptAt: 'second' } }], []);
+  assert.equal(readRaw(), before);
+  assert.equal((await sync.readSnapshot('old-id')).calendar, calendar);
+  assert.equal((await sync.readSnapshot('old-id')).lastSuccessAt, 'second');
+  await sync.writeSyncBatch([{ id: 'old-id', updateCalendar: false, snapshot: { ...meta, errorMessage: 'Notion unavailable' } }], []);
+  assert.equal(readRaw(), before);
+  assert.equal((await sync.readSnapshot('old-id')).errorMessage, 'Notion unavailable');
+  db.close();
+});
+
+test('D1 quota errors are sanitized and distinguished from transient provider errors', async () => {
+  const env = { CLOUDFLARE_ACCOUNT_ID: 'account', CLOUDFLARE_D1_DATABASE_ID: 'db', CLOUDFLARE_D1_API_TOKEN: 'secret' };
+  const d1 = load('lib/d1.ts', {}, { process: { env }, fetch: async () => Response.json({ success: false,
+    errors: [{ message: 'Your account has exceeded the daily free rows written limit. private SQL here' }]
+  }, { status: 400 }) });
+  await assert.rejects(() => d1.d1Query([{ sql: 'SELECT 1' }]), error => /D1 quota exceeded/.test(error.message) && !/private SQL/.test(error.message));
+});

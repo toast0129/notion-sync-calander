@@ -1,6 +1,8 @@
 // Cloudflare REST access keeps the Next.js application hosted on Vercel.
 export type D1Statement = { sql: string; params?: (string | number | null)[] };
-type D1Result = { success: boolean; results?: Record<string, unknown>[]; error?: string };
+type D1Result = { success: boolean; results?: Record<string, unknown>[]; error?: string; meta?: { rows_read?: number; rows_written?: number } };
+
+let usage = { queries: 0, rowsRead: 0, rowsWritten: 0, since: Date.now() };
 
 export function useD1() {
   const backend = process.env.STORAGE_BACKEND;
@@ -20,9 +22,25 @@ export async function d1Query(statements: D1Statement[]): Promise<D1Result[]> {
     cache: "no-store", signal: AbortSignal.timeout(20000)
   });
   // Do not expose provider response bodies (SQL and stored data can be included).
-  const body = await response.json().catch(() => null) as { success?: boolean; result?: D1Result[] } | null;
+  const body = await response.json().catch(() => null) as { success?: boolean; result?: D1Result[]; errors?: { message?: string }[] } | null;
   if (!response.ok || !body?.success || !Array.isArray(body.result) || body.result.length !== statements.length || body.result.some(result => !result.success)) {
+    const messages = [...(body?.errors ?? []).map(error => error.message ?? ""), ...(body?.result ?? []).map(result => result.error ?? "")].join(" ");
+    if (/exceeded.*(?:daily|free|read|write|storage|size).*limit|(?:daily|free|read|write|storage|size).*limit.*(?:exceeded|reached)|database or disk is full/i.test(messages)) {
+      throw new Error("D1 quota exceeded; check Cloudflare usage and wait for quota recovery.");
+    }
     throw new Error(`D1 storage request failed (HTTP ${response.status}); please check connection and usage in Cloudflare.`);
+  }
+  if (process.env.D1_USAGE_LOGGING === "true") {
+    for (const result of body.result) {
+      usage.queries++;
+      usage.rowsRead += result.meta?.rows_read ?? 0;
+      usage.rowsWritten += result.meta?.rows_written ?? 0;
+    }
+    if (Date.now() - usage.since >= 60000) {
+      // Per-worker sample, not an account-wide daily quota counter. No data/SQL/tokens.
+      console.info(JSON.stringify({ type: "d1-usage-sample", ...usage }));
+      usage = { queries: 0, rowsRead: 0, rowsWritten: 0, since: Date.now() };
+    }
   }
   return body.result;
 }

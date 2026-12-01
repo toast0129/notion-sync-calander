@@ -61,6 +61,9 @@ export type CalendarFeed = CalendarFeedInput & {
 
 export type FeedSnapshot = {
   version: string;
+  contentHash?: string;
+  contentChangedAt?: string;
+  lastLoggedAt?: string;
   calendar?: string;
   eventCount?: number;
   lastSuccessAt?: string;
@@ -84,6 +87,8 @@ export type SchedulerStatus = {
   lastFinishedAt?: string;
   errorMessage?: string;
 };
+
+export type FeedSyncStatus = Pick<CalendarFeed, "id" | "state" | "errorMessage" | "lastUpdated" | "lastAttemptAt" | "nextSyncAt" | "eventCount" | "syncDelayed">;
 
 export type DatabaseSummary = {
   id: string;

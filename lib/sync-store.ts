@@ -45,11 +45,12 @@ function packSnapshot(value: FeedSnapshot): StoredSnapshot {
   return calendar === undefined ? meta : { ...meta, calendarGzip: gzipSync(Buffer.from(calendar, "utf8")).toString("base64") };
 }
 export async function readSnapshot(id: string): Promise<FeedSnapshot | null> {
-  const stored = await read<StoredSnapshot>(`feed-${id}`);
+  const [stored, meta] = await Promise.all([read<StoredSnapshot>(`feed-${id}`), readSnapshotMeta(id)]);
   if (!stored) return null;
   const { calendarGzip, ...snapshot } = stored;
   // Existing uncompressed records remain readable during rollout.
-  return calendarGzip ? { ...snapshot, calendar: gunzipSync(Buffer.from(calendarGzip, "base64")).toString("utf8") } : snapshot;
+  const latest = meta?.version === snapshot.version ? { ...snapshot, ...meta, errorMessage: meta.errorMessage } : snapshot;
+  return calendarGzip ? { ...latest, calendar: gunzipSync(Buffer.from(calendarGzip, "base64")).toString("utf8") } : latest;
 }
 export const readSnapshotMeta = (id: string) => read<Omit<FeedSnapshot, "calendar">>(`meta-${id}`);
 export async function readSnapshotMetas(ids: string[]) {
@@ -64,12 +65,12 @@ export async function writeSnapshot(id: string, value: FeedSnapshot) {
   await writeSyncBatch([{ id, snapshot: value }], []);
 }
 
-export async function writeSyncBatch(entries: Array<{ id: string; snapshot: FeedSnapshot }>, logs: SyncLog[]) {
+export async function writeSyncBatch(entries: Array<{ id: string; snapshot: FeedSnapshot; updateCalendar?: boolean }>, logs: SyncLog[]) {
   if (!entries.length && !logs.length) return;
   if (useD1()) {
-    const statements = entries.flatMap(({ id, snapshot }) => {
+    const statements = entries.flatMap(({ id, snapshot, updateCalendar = true }) => {
       const { calendar: _calendar, ...meta } = snapshot;
-      return [d1Put(`calendar-sync:feed-${id}`, packSnapshot(snapshot)), d1Put(`calendar-sync:meta-${id}`, meta)];
+      return [...(updateCalendar ? [d1Put(`calendar-sync:feed-${id}`, packSnapshot(snapshot))] : []), d1Put(`calendar-sync:meta-${id}`, meta)];
     });
     await d1Query([...statements, ...d1LogStatements(logs)]);
     return;
@@ -77,9 +78,9 @@ export async function writeSyncBatch(entries: Array<{ id: string; snapshot: Feed
   const redis = syncRedis();
   if (redis) {
     const values: Record<string, unknown> = {};
-    for (const { id, snapshot } of entries) {
+    for (const { id, snapshot, updateCalendar = true } of entries) {
       const { calendar: _calendar, ...meta } = snapshot;
-      values[`calendar-sync:feed-${id}`] = packSnapshot(snapshot);
+      if (updateCalendar) values[`calendar-sync:feed-${id}`] = packSnapshot(snapshot);
       values[`calendar-sync:meta-${id}`] = meta;
     }
     if (!logs.length) { if (entries.length) await redis.mset(values); return; }
@@ -89,9 +90,9 @@ export async function writeSyncBatch(entries: Array<{ id: string; snapshot: Feed
     transaction.ltrim("calendar-sync:logs", 0, 99);
     await transaction.exec();
   } else {
-    for (const { id, snapshot } of entries) {
+    for (const { id, snapshot, updateCalendar = true } of entries) {
       const { calendar: _calendar, ...meta } = snapshot;
-      await write(`feed-${id}`, packSnapshot(snapshot));
+      if (updateCalendar) await write(`feed-${id}`, packSnapshot(snapshot));
       await write(`meta-${id}`, meta);
     }
     if (logs.length) await write("logs", [...logs].reverse().concat((await read<SyncLog[]>("logs")) ?? []).slice(0, 100));
