@@ -15,7 +15,10 @@ D1 透過 Cloudflare REST API 存放設定、壓縮 ICS、同步時間、記錄�
 - 本機沒有 Redis URL/Token，使用 `scripts/export-website-backup.mjs` 讀取原始設定、舊 ICS、Email mapping、最近 30 筆記錄；匯出前後確認設定未變。
 - 完整備份已匯入 D1，逐筆讀回比對成功，`migration:ready=true`。
 - 本機正式建置使用 D1 驗證通過：11 個設定、Email mapping、11 份 ICS 與來源逐字相同、11 個 ETag 條件式請求皆回 304。
-- 正式切換仍須確認 Vercel 解除只讀模式並重新部署；不可把環境變數已儲存當作部署已生效。
+- 使用者完成 Vercel 驗證後，正式環境已設 STORAGE_BACKEND=d1、STORAGE_READ_ONLY=false，`038e433` 已部署並指向原正式網域。
+- 切換後正式網站 11 個設定與 Email mapping 比對相同；11 份舊 ICS 內容與備份完全一致、11 個 ETag 條件式請求皆回 304。
+- 2026-12-01 台灣時間 12:00、12:05，兩輪實際 QStash 排程已在 D1 完成，間隔 297.849 秒，11 個行事曆全部健康。
+- 第二輪內容未變，11 份 ICS 快取記錄均未重寫；第二輪後原網址及 304 再驗證通過。細節見用量優化上線紀錄。
 
 ## 環境變數
 
